@@ -3,7 +3,8 @@ import io
 import pytest
 
 from screener.config import load_config
-from screener.recoanalyzer.importer.headers import detect_header, infer_columns
+from screener.recoanalyzer.importer.headers import (detect_header, infer_columns,
+                                                     row_to_record)
 from screener.recoanalyzer.importer.learning import MappingStore
 from screener.recoanalyzer.importer.pipeline import (ImportPipeline,
                                                      _parse_date, _parse_price)
@@ -112,6 +113,18 @@ def test_learned_column_map_wins():
     fmap, _ = infer_columns(["Company", "MyWeirdPrice"],
                             learned={"MyWeirdPrice": "entry"})
     assert fmap["entry"] == 1
+
+
+def test_duplicate_target_column_kept_as_metadata_not_dropped():
+    # "Current Price" and "Avg Buy Price" both resolve to "entry" (direct
+    # alias, then "buy" word-fallback) -- the second must not vanish.
+    header = ["Company", "Current Price", "Avg Buy Price"]
+    fmap, unknown = infer_columns(header)
+    assert fmap["entry"] == 1
+    assert (2, "Avg Buy Price") in unknown
+    _, meta = row_to_record(["Reliance Industries", "1400", "1420"],
+                            fmap, unknown)
+    assert meta["Avg Buy Price"] == "1420"
 
 
 # ----------------------------------------------------------------- resolver ---

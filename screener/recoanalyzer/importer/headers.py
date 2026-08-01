@@ -132,7 +132,7 @@ def infer_columns(header: list[str],
         
         if target and target not in field_map:
             field_map[target] = idx
-        elif target is None:
+        elif target is None or target in field_map:
             unknown.append((idx, str(raw).strip()))
     return field_map, unknown
 
