@@ -121,7 +121,9 @@ def run_scan(
         effective_regime = dict(detected_regime)
         effective_regime["label"] = regime_override.lower()
         effective_regime["mode"] = (
-            "momentum" if regime_override.lower() in ("bull", "caution") else "value"
+            "momentum"
+            if regime_override.lower() in ("strong bull", "bull")
+            else "value"
         )
         effective_regime["notes"] = list(effective_regime.get("notes", [])) + [
             f"Regime overridden by user to: {regime_override}"

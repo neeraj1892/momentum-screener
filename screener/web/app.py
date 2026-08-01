@@ -113,7 +113,7 @@ def _label_to_regime(raw: str) -> dict:
     a status/reuse lookup for a given label matches how a scan run with
     that override was actually stored."""
     label = (raw or "").strip().lower()
-    mode = "momentum" if label in ("", "bull", "caution") else "value"
+    mode = "momentum" if label in ("strong bull", "bull") else "value"
     return {"label": label, "mode": mode}
 
 
