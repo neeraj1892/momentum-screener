@@ -117,8 +117,7 @@ let STATE = null, LAST = null, sortKey = 'rank', sortAsc = true;
 const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'n',
   'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
 const HEALTH_CLASS = {'Improved':'g','Still attractive':'g','Neutral':'n',
-  'Deteriorated':'r','Expired':'r','Already achieved target':'b',
-  'Hit stop loss':'r','Too extended':'a'};
+  'Deteriorated':'r','Expired':'r','Already achieved target':'b','Too extended':'a'};
 
 // Plain-language glossary for jargon verdicts/health/components/reasons.
 // Display-only — never mutates underlying scores/data, just relabels the view.
@@ -145,7 +144,6 @@ const gloss = (cat, key) => (GLOSSARY[cat] && GLOSSARY[cat][key]) || key;
 const componentLabel = k => GLOSSARY.component[k] || k.replace(/_/g,' ');
 const reasonText = s => !s ? s : s
   .replace(/distribution days/g, 'heavy selling days')
-  .replace(/reward_risk/g, 'gain per rupee risked')
   .replace(/MFE\/MAE/g, 'best/worst it reached after the call')
   .replace(/ADX (\d+) confirms trend strength/g, 'trend is strong and steady (ADX $1)');
 
@@ -178,59 +176,49 @@ function render(s) {
     const rows = filteredRecs.map(rec => {
       const r = byId[rec.id];
       return {rec, r,
-        rank: r?r.rank:999, service: rec.service, symbol: rec.symbol,
+        rank: r?r.rank:999, symbol: rec.symbol,
         score: r?r.scores.overall:null, grade: r?r.scores.grade:null,
-        risk: r?r.risk_metrics.atr_pct:null,
         expret: r?r.entry_validation.expected_return_pct:null,
         health: r?r.health:'—', verdict: r?r.verdict:'not analyzed',
-        compat: r?r.scores.components.market_compatibility:null,
-        trend: r?r.scores.components.technical:null,
-        mom: r?r.scores.components.momentum:null,
-        age: r?r.timeline.age_days:null, entry: rec.entry,
         current: r?r.entry_validation.current_price:null,
-        dist: r?r.entry_validation.distance_from_entry_pct:null,
-        prog: r?r.timeline.target_progress_pct:null};
+        dist: r?r.entry_validation.distance_from_entry_pct:null};
     });
     rows.sort((a,b)=>{
       const va=a[sortKey], vb=b[sortKey];
       if (va==null) return 1; if (vb==null) return -1;
       return (va<vb?-1:va>vb?1:0)*(sortAsc?1:-1);
     });
-    const cols = [['rank','#'],['service','Service'],['symbol','Stock'],['score','Grade'],
-      ['risk','Volatility %'],['expret','Exp. return %'],['compat','Market fit'],
-      ['trend','Trend'],['mom','Mom'],['age','Age(d)'],['entry','RecEntry'],
-      ['current','Now'],['dist','vs entry %'],['prog','Target progress %'],['health','Health'],['verdict','Verdict']];
+    const cols = [['rank','#'],['symbol','Stock'],['score','Score'],
+      ['expret','Potential upside %'],['current','Price now'],['dist','vs your entry %'],
+      ['health','Status'],['verdict','What to do']];
     const COL_HELP = {
-      risk: 'Average daily price swing as a percent of price — higher means more volatile',
       expret: 'Expected percentage return if the target is hit',
-      compat: 'How well this stock fits the current market regime',
       dist: 'Percentage change from the original entry price',
-      prog: 'How far the price has moved toward the target so far',
     };
     let h = '<table><tr>' + cols.map(([k,l])=>`<th onclick="sortBy('${k}')"${COL_HELP[k]?` title="${COL_HELP[k]}"`:''}>${l}${sortKey===k?(sortAsc?' ▲':' ▼'):''}</th>`).join('') + '<th></th></tr>';
     for (const x of rows) {
       h += `<tr>
-        <td>${x.rank===999?'—':x.rank}</td><td>${x.service}</td>
+        <td>${x.rank===999?'—':x.rank}</td>
         <td><b>${x.symbol}</b><br><span class="reasons">${x.rec.rec_type}</span></td>
-        <td><b style="font-size:15px">${x.grade||'—'}</b> <span class="reasons">${fmt(x.score)}</span></td><td>${fmt(x.risk)}</td>
-        <td>${fmt(x.expret)}</td><td>${fmt(x.compat)}</td><td>${fmt(x.trend)}</td><td>${fmt(x.mom)}</td>
-        <td>${x.age??'—'}</td><td>₹${fmt(x.entry)}</td><td>₹${fmt(x.current)}</td>
+        <td><b style="font-size:20px">${fmt(x.score)}</b> <span class="reasons">${x.grade||'—'}</span></td>
+        <td>${fmt(x.expret)}</td><td>₹${fmt(x.current)}</td>
         <td class="${x.dist>0?'pos':x.dist<0?'neg':''}">${x.dist==null?'—':(x.dist>0?'+':'')+fmt(x.dist)}</td>
-        <td>${x.prog==null?'—':fmt(x.prog)}</td>
         <td><span class="badge ${HEALTH_CLASS[x.health]||'n'}" title="${x.health}">${gloss('health',x.health)}</span></td>
         <td><span class="badge ${VERDICT_CLASS[x.verdict]||'n'}" title="${x.verdict}">${gloss('verdict',x.verdict)}</span></td>
         <td><button class="del" onclick="delReco('${x.rec.id}')">✕</button></td>
       </tr>`;
       if (x.r) {
-        const ev = x.r.historical_evidence;
+        const reasons = reasonText((x.r.component_reasons.technical||[]).concat(x.r.component_reasons.market_compatibility||[]).join(' · '));
         const contrib = Object.entries(x.r.scores.factor_contributions)
           .map(([k,v])=>`${componentLabel(k)} ${v}`).join(' · ');
-        const reasons = reasonText((x.r.component_reasons.technical||[]).concat(x.r.component_reasons.market_compatibility||[]).join(' · '));
-        h += `<tr><td></td><td colspan="17" class="reasons">
-          contributions: ${contrib}<br>
+        const ev = x.r.historical_evidence;
+        h += `<tr><td></td><td colspan="${cols.length}" class="reasons">
           ${reasons}
-          ${ev&&ev.calibrated?`<br>evidence (${ev.note}): P(T1) ${ev.p_t1_pct}% · P(T2) ${ev.p_t2_pct}% · EV ${ev.ev_pct>=0?'+':''}${ev.ev_pct}%`:''}
           ${x.r.risk_metrics.risk_vetoes.length?`<br><span style="color:var(--amber)">flags: ${reasonText(x.r.risk_metrics.risk_vetoes.join('; '))}</span>`:''}
+          <details><summary>Show score breakdown</summary>
+            contributions: ${contrib}<br>volatility (ATR): ${fmt(x.r.risk_metrics.atr_pct)}%
+            ${ev&&ev.calibrated?`<br>historically similar setups: hit first target ${ev.p_t1_pct}% of the time, hit second target ${ev.p_t2_pct}% of the time, average result ${ev.ev_pct>=0?'+':''}${ev.ev_pct}%`:''}
+          </details>
         </td></tr>`;
       }
     }
