@@ -1,0 +1,19 @@
+For Recommendation Analyzer feature we have following issues/improvementa:
+1. Do not consider stoploss in the formual and in recommendations as well.
+2. Why are you giving avpid in every recommendation give a proper score for investment thsts it
+3. Include earnings, results quaterly.annual and concall analysis expectations if possible in formula
+4. Make UI simple to understand right jow it just show numbers with small text which a simple lehman ca not understand we need to make it clear not boggle the use
+5. We will be giving two excel sheets to get data sheet3 for this link https://docs.google.com/spreadsheets/d/12cgALnsMP1x329D1hoEcsiseBDnDQkurnFp-VESNgRU/edit?usp=sharing , sheet1 for this https://docs.google.com/spreadsheets/d/1JAUAiA3RkNDn_mWQx9gozllF49qcBhswRBJaxC35T4o/edit?gid=0#gid=0 analyze nothe sheets theri fields and find stock tickers and see how you can make processing possible correctly for these sheetsa dn add data properly from these sheets in recommendation analysis delete any previous data from recommendation analysis
+
+
+- The regime-override <select> in index.html actually offers 12 values (Strong Bull, Early Bull, Choppy, Rotation, Distribution,
+  Capitulation, Recovery, etc.), not the 3 the plan assumed. pipeline.py's override logic naively lowercases whatever is selected and
+  only recognizes "bull"/"caution" as momentum-mode — everything else falls to value mode with a label outside the 3-value set the plan
+  describes. This is a pre-existing mismatch (also affecting REGIME_INTERPRETATION and the caution-haircut check), unrelated to Phase
+  3 and left untouched; _regime_key/_label_to_regime degrade gracefully for it (unmapped trend words pass through lowercase as-is)
+  rather than crashing.
+
+  the regime-key unification only actually works for the 3 base labels — in practice this
+  matters less than it sounds since assess_regime already collapses everything to bull/caution/bear before reaching storage, but
+  overrides using the other 9 dropdown values (Strong Bull, Choppy, etc.) get silently mapped to the wrong mode by pre-existing
+  pipeline.py logic (confirmed unchanged since before this plan). 

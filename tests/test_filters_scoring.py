@@ -1,0 +1,102 @@
+import pandas as pd
+
+from screener.filters.risk import risk_quality_score, risk_vetoes
+from screener.filters.trend import ema_alignment, higher_highs_lows, trend_score
+from screener.fundamentals.engine import fundamental_score
+from screener.indicators.engine import compute_snapshot
+from screener.scoring.recommender import build_trade_plan, confidence_score
+from screener.scoring.scorer import composite_score
+from tests.conftest import make_ohlcv, make_uptrend
+
+
+def test_ema_alignment_uptrend_vs_downtrend(cfg, uptrend, downtrend, benchmark):
+    up_snap = compute_snapshot(uptrend, benchmark, cfg)
+    down_snap = compute_snapshot(downtrend, benchmark, cfg)
+    assert ema_alignment(up_snap)[0] is True
+    ok, fails = ema_alignment(down_snap)
+    assert ok is False and fails
+
+
+def test_higher_highs_lows(uptrend, downtrend):
+    hh, hl = higher_highs_lows(uptrend["close"])
+    assert hh and hl
+    hh_d, hl_d = higher_highs_lows(downtrend["close"])
+    assert not (hh_d and hl_d)
+
+
+def test_trend_score_ordering(cfg, uptrend, downtrend, benchmark):
+    up = trend_score(uptrend, compute_snapshot(uptrend, benchmark, cfg), cfg)[0]
+    down = trend_score(downtrend, compute_snapshot(downtrend, benchmark, cfg), cfg)[0]
+    assert up > down
+
+
+def test_parabolic_veto(cfg, benchmark):
+    df = make_ohlcv(seed=21)
+    # manufacture a vertical 50% move in the last 20 sessions
+    df.iloc[-20:, df.columns.get_loc("close")] = \
+        df["close"].iloc[-21] * (1 + pd.Series(range(1, 21)).values * 0.025)
+    df["high"] = df[["high", "close"]].max(axis=1)
+    df["low"] = df[["low", "close"]].min(axis=1)
+    snap = compute_snapshot(df, benchmark, cfg)
+    vetoes = risk_vetoes(df, snap, cfg)
+    assert any("parabolic" in v or "extended" in v for v in vetoes)
+
+
+def test_fundamental_score_good_vs_bad(cfg):
+    good = {"roe": 0.22, "debt_to_equity_pct": 20.0, "operating_cash_flow": 1e9,
+            "eps_growth": 0.15, "revenue_growth": 0.12, "profit_margin": 0.14,
+            "institutional_holding": 0.3}
+    bad = {"roe": 0.03, "debt_to_equity_pct": 180.0, "operating_cash_flow": -1e8,
+           "eps_growth": -0.2, "revenue_growth": -0.1, "profit_margin": -0.05,
+           "institutional_holding": 0.02}
+    g, gp, _ = fundamental_score(good, "Chemicals", cfg)
+    b, _, bc = fundamental_score(bad, "Chemicals", cfg)
+    assert g > 80 and b < 30 and gp and bc
+
+
+def test_fundamental_missing_is_neutral(cfg):
+    s, _, _ = fundamental_score({}, "Chemicals", cfg)
+    assert s == float(cfg.fundamentals.missing_field_score)
+
+
+def test_financials_skip_debt_check(cfg):
+    f = {"debt_to_equity_pct": 700.0}
+    s_fin, _, concerns = fundamental_score(f, "Financial Services", cfg)
+    _, _, concerns_nonfin = fundamental_score(f, "Chemicals", cfg)
+    assert not concerns and concerns_nonfin
+
+
+def test_composite_deterministic_and_ordered(cfg, uptrend, downtrend, benchmark):
+    up_snap = compute_snapshot(uptrend, benchmark, cfg)
+    down_snap = compute_snapshot(downtrend, benchmark, cfg)
+    s1 = composite_score(uptrend, up_snap, {}, "", cfg)
+    s2 = composite_score(uptrend, up_snap, {}, "", cfg)
+    sd = composite_score(downtrend, down_snap, {}, "", cfg)
+    assert s1 == s2                      # reproducible
+    assert s1["total"] > sd["total"]     # uptrend outranks downtrend
+    assert 0 <= s1["total"] <= 100
+
+
+def test_trade_plan_geometry(cfg, uptrend, benchmark):
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    plan = build_trade_plan(uptrend, snap, cfg)
+    assert plan["stop_loss"] < plan["current_price"] < plan["target_1"] <= plan["target_2"]
+    assert 5.0 <= plan["expected_upside_pct"] <= 10.0
+    assert plan["risk_pct"] > 0
+    assert plan["buy_zone"][0] < plan["buy_zone"][1]
+
+
+def test_confidence_bounds(cfg, uptrend, benchmark):
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    score = composite_score(uptrend, snap, {}, "", cfg)
+    plan = build_trade_plan(uptrend, snap, cfg)
+    conf = confidence_score(score, snap, plan)
+    assert 0 <= conf <= 100
+
+
+def test_risk_quality_prefers_calm(cfg, benchmark):
+    calm = make_uptrend(seed=31)
+    wild = make_ohlcv(daily_drift=0.002, daily_vol=0.035, seed=31)
+    calm_s = risk_quality_score(calm, compute_snapshot(calm, benchmark, cfg), cfg)[0]
+    wild_s = risk_quality_score(wild, compute_snapshot(wild, benchmark, cfg), cfg)[0]
+    assert calm_s > wild_s

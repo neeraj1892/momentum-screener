@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__codebase-memory-mcp__index_repository",
+      "mcp__plugin_context-mode_context-mode__ctx_batch_execute",
+      "mcp__plugin_context-mode_context-mode__ctx_search",
+      "Bash(python -m pytest --tb=short -q)",
+      "Bash(python3 -m pytest --tb=short -q)",
+      "Bash(.venv/bin/pytest --tb=short -q)",
+      "Skill(implement-plan)",
+      "Bash(python3 -m pytest -q)",
+      "Bash(uv run *)",
+      "Bash(/bin/ls *)",
+      "Bash(python -m pytest tests/ -q)",
+      "Bash(echo \"exit: $?\")",
+      "Bash(/bin/cat screener/config.py)",
+      "Bash(python3 -c ' *)",
+      "Bash(node --check /private/tmp/claude-501/-Users-nj-Claude-Projects-momentum/17f06d77-771a-4020-b7ad-1e3712534e21/scratchpad/check.js)",
+      "Bash(echo \"EXIT:$?\")",
+      "Bash(/bin/rm -f _check_golden_tmp.py)",
+      "Bash(/bin/rm -f _check_golden_tmp.py _check_bear_tmp.py)",
+      "Bash(/bin/cat *)",
+      "Bash(/bin/grep *)",
+      "Bash(/usr/bin/grep *)",
+      "Bash(xargs -I{} echo {})",
+      "Bash(sort -u -t: -k3)",
+      "Bash(grep -noE \"#[0-9A-Fa-f]{3,8}\\\\b\" /Users/nj/Claude/Projects/momentum/screener/web/static/index.html)",
+      "Bash(sort -u -t: -k2)",
+      "Bash(grep -noE \"#[0-9A-Fa-f]{3,8}\\\\b\" /Users/nj/Claude/Projects/momentum/screener/web/static/reco.html)",
+      "Bash(echo \"started with pid $!\")",
+      "Bash(disown)",
+      "Bash(echo \"started pid $!\")",
+      "Bash(/bin/ps aux *)",
+      "Bash(curl *)",
+      "Bash(python3 *)",
+      "Bash(kill 55684 *)",
+      "Bash(/usr/bin/git init *)",
+      "Bash(/usr/bin/git add *)",
+      "Bash(/usr/bin/git status *)"
+    ]
+  }
+}

@@ -1,0 +1,61 @@
+# TQS Feature Registry — configuration, not code.
+# Adding/removing features or blocks changes THIS file only; the scoring
+# engine never hardcodes a feature. Every feature declares its source path
+# into the candidate payload, direction, missing-value behaviour, and the
+# words used to explain it.
+#
+# direction: higher | lower | band (band needs `center`: distance from the
+#            center is penalized — replaces hand-tuned taper constants)
+# on_missing: omit (block renormalizes; completeness drops) | zero
+schema_version: 1
+
+blocks:
+  - name: trend_momentum
+    label: "Trend & momentum"
+    features:
+      - {name: adx,            source: snapshot.adx,                  direction: higher, on_missing: omit,
+         explain: "trend strength (ADX)"}
+      - {name: rsi_band,       source: snapshot.rsi,                  direction: band, center: 60, on_missing: omit,
+         explain: "momentum poised, not overbought (RSI)"}
+      - {name: macd_hist,      source: snapshot.macd_hist,            direction: higher, on_missing: omit,
+         explain: "MACD thrust"}
+      - {name: rs_63d,         source: snapshot.rs_63d,               direction: higher, on_missing: omit,
+         explain: "outperformance vs Nifty (63 sessions)"}
+      - {name: roc_band,       source: snapshot.roc,                  direction: band, center: 9, on_missing: omit,
+         explain: "steady (not parabolic) rate of change"}
+
+  - name: setup_geometry
+    label: "Setup geometry"
+    features:
+      - {name: reward_risk,    source: trade_plan.reward_risk,        direction: higher, on_missing: omit,
+         explain: "reward-to-risk of the plan"}
+      - {name: ext_above_50,   source: snapshot.ext_above_ema50_pct,  direction: lower, on_missing: omit,
+         explain: "not extended above the 50 EMA"}
+      - {name: room_to_high,   source: snapshot.dist_to_52w_high_pct, direction: lower, on_missing: omit,
+         explain: "proximity to the 52-week high"}
+
+  - name: volatility_risk
+    label: "Volatility & risk"
+    features:
+      - {name: atr_pct,        source: snapshot.atr_pct,              direction: lower, on_missing: omit,
+         explain: "daily range as % of price (ATR)"}
+      - {name: beta,           source: snapshot.beta,                 direction: lower, on_missing: omit,
+         explain: "sensitivity to the index (beta)"}
+
+  - name: participation
+    label: "Volume participation"
+    features:
+      - {name: rel_volume,     source: snapshot.rel_volume,           direction: higher, on_missing: omit,
+         explain: "volume vs its own average"}
+
+  - name: fundamental_quality
+    label: "Fundamental quality"
+    features:
+      - {name: quality_score,  source: score.components.fundamentals, direction: higher, on_missing: omit,
+         explain: "fundamental quality (ROE, debt, cash flow, growth)"}
+
+  - name: market_context
+    label: "Market context"
+    features:
+      - {name: sector_rs,      source: sector_strength,               direction: higher, on_missing: omit,
+         explain: "sector strength vs Nifty"}

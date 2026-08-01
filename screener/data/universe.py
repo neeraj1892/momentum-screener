@@ -1,0 +1,99 @@
+"""Universe construction: Nifty 500 constituents + tradability filters.
+
+Constituents come from NSE's official archive CSV, with a bundled snapshot
+as fallback. Tradability filters (price floor, liquidity floor, circuit
+history) are applied later against actual price data in the pipeline.
+"""
+from __future__ import annotations
+
+import io
+import logging
+from pathlib import Path
+
+import pandas as pd
+
+log = logging.getLogger(__name__)
+
+NSE_NIFTY500_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
+SNAPSHOT_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "nifty500_snapshot.csv"
+
+
+def load_constituents(refresh: bool = True) -> pd.DataFrame:
+    """Return DataFrame[symbol, name, industry] of the Nifty 500.
+
+    Excludes non-EQ series and NSE 'dummy' placeholder entries. ETFs are
+    not part of Nifty 500, so no separate ETF filter is needed here.
+    """
+    df = None
+    if refresh:
+        try:
+            import requests
+            resp = requests.get(
+                NSE_NIFTY500_URL, timeout=15,
+                headers={"User-Agent": "Mozilla/5.0"})
+            resp.raise_for_status()
+            df = pd.read_csv(io.StringIO(resp.text))
+            log.info("Fetched %d Nifty 500 constituents from NSE", len(df))
+        except Exception as exc:
+            log.warning("NSE constituent fetch failed (%s); using snapshot", exc)
+    if df is None:
+        df = pd.read_csv(SNAPSHOT_PATH)
+
+    df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
+    df = df.rename(columns={"company_name": "name"})
+    df = df[df["series"].str.strip() == "EQ"]
+    df = df[~df["symbol"].str.upper().str.startswith("DUMMY")]
+    df = df[df["isin_code"].str.startswith("INE", na=False)]
+    return df[["symbol", "name", "industry"]].reset_index(drop=True)
+
+
+HISTORY_DIR = SNAPSHOT_PATH.parent / "universe_history"
+
+
+def load_constituents_asof(date: str, refresh: bool = False):
+    """Point-in-time constituents if dated lists exist.
+
+    Drop NSE constituent CSVs named YYYY-MM-DD.csv into
+    data/universe_history/ and this returns the latest list dated on or
+    before `date`. Without them it falls back to the current list and
+    flags survivorship bias so downstream reports can warn honestly.
+
+    Returns (DataFrame[symbol, name, industry], survivorship_biased: bool).
+    """
+    if HISTORY_DIR.exists():
+        dated = sorted(p for p in HISTORY_DIR.glob("*.csv")
+                       if p.stem <= str(date)[:10])
+        if dated:
+            df = pd.read_csv(dated[-1])
+            df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
+            df = df.rename(columns={"company_name": "name"})
+            if "series" in df.columns:
+                df = df[df["series"].str.strip() == "EQ"]
+            df = df[~df["symbol"].str.upper().str.startswith("DUMMY")]
+            return df[["symbol", "name", "industry"]].reset_index(drop=True), False
+    return load_constituents(refresh), True
+
+
+def passes_tradability(ohlcv: pd.DataFrame, min_price: float,
+                       min_adtv_crore: float, max_circuit_days: int) -> tuple[bool, str]:
+    """Deterministic tradability screen applied to a price history frame.
+
+    Returns (passed, reason_if_failed).
+    """
+    if len(ohlcv) < 260:
+        return False, "insufficient history (<260 sessions)"
+    close = ohlcv["close"]
+    price = float(close.iloc[-1])
+    if price < min_price:
+        return False, f"price {price:.1f} below floor {min_price:.0f}"
+
+    adtv = float((close * ohlcv["volume"]).tail(20).mean())  # rupees
+    if adtv < min_adtv_crore * 1e7:
+        return False, f"ADTV Rs {adtv/1e7:.1f} Cr below {min_adtv_crore:.0f} Cr"
+
+    # Abnormal circuit history proxy: near-circuit absolute daily moves.
+    daily = close.pct_change().abs().tail(120)
+    circuit_days = int((daily >= 0.095).sum())
+    if circuit_days > max_circuit_days:
+        return False, f"{circuit_days} near-circuit days in last 120 sessions"
+    return True, ""

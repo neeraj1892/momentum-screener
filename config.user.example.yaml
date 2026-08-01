@@ -1,0 +1,30 @@
+# User settings — copy to config.user.yaml and edit.
+# These overlay config.yaml (the research config, which you should treat as
+# frozen: every report is stamped with its hash). Only put here what you
+# actually want to change.
+
+risk_engine:
+  capital: 1000000              # your portfolio capital, Rs
+  risk_per_position_pct: 1.0    # % of capital risked per position
+
+daytrade:
+  capital: 500000               # short-term trading capital, Rs
+
+universe:
+  min_adtv_crore: 20            # liquidity floor (raise if you trade size)
+
+scoring:
+  top_n: 2                      # picks per scan
+
+targets:
+  holding_days_min: 20          # positional holding window
+  holding_days_max: 30
+
+ui:
+  port: 8765
+  monitor_interval_minutes: 30
+  daily_scan_time: "16:15"      # "" to disable the auto-scan
+  notifications: true
+
+# strategies:                   # enable a strategy ONLY after validating it:
+#   breakout: {enabled: true}   #   uv run python -m screener backtest ...

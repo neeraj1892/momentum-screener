@@ -1,0 +1,195 @@
+"""Multi-factor weighted scoring model.
+
+Component scores are each 0-100; the composite is the config-weighted sum.
+Every sub-score is a pure function of the indicator snapshot + price frame,
+so identical inputs always produce identical scores.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+from ..filters.risk import risk_quality_score
+from ..filters.trend import trend_score
+from ..fundamentals.engine import fundamental_score
+
+
+from ..core.utils import clamp as _clamp
+
+
+def momentum_score(snapshot: dict, cfg) -> tuple[float, list[str]]:
+    m = cfg.momentum
+    reasons = []
+    parts: list[float] = []
+
+    # RSI: full marks inside the ideal band, taper outside.
+    r = snapshot["rsi"]
+    lo, hi = float(m.rsi_min), float(m.rsi_max)
+    if lo <= r <= hi:
+        parts.append(100)
+        reasons.append(f"RSI {r:.0f} in ideal {lo:.0f}-{hi:.0f} band")
+    elif r < lo:
+        parts.append(_clamp(100 - (lo - r) * 6))
+    else:
+        parts.append(_clamp(100 - (r - hi) * 10))
+
+    # ADX trend strength.
+    a = snapshot["adx"]
+    if a >= float(m.adx_min):
+        parts.append(_clamp(60 + (a - float(m.adx_min)) * 2.5))
+        reasons.append(f"ADX {a:.0f} confirms trend strength")
+    else:
+        parts.append(_clamp(a / float(m.adx_min) * 60))
+
+    # MACD bullish alignment.
+    if snapshot["macd_bullish"] and snapshot["macd_hist"] > 0:
+        parts.append(100)
+        reasons.append("MACD above signal with positive histogram")
+    elif snapshot["macd_bullish"]:
+        parts.append(70)
+    else:
+        parts.append(20)
+
+    # Rate of change: reward steady positive momentum, not verticality.
+    roc = snapshot["roc"]
+    if 3 <= roc <= 15:
+        parts.append(100)
+        reasons.append(f"20-day ROC {roc:.1f}% — steady, not parabolic")
+    elif 0 < roc < 3:
+        parts.append(60)
+    elif 15 < roc <= 25:
+        parts.append(70)
+    else:
+        parts.append(20)
+
+    return sum(parts) / len(parts), reasons
+
+
+def volume_score(df: pd.DataFrame, snapshot: dict, cfg) -> tuple[float, list[str]]:
+    v = cfg.volume
+    reasons = []
+    parts: list[float] = []
+
+    rv = snapshot["rel_volume"]
+    full = float(v.rel_volume_full)
+    minimum = float(v.rel_volume_min)
+    if rv >= full:
+        parts.append(100)
+        reasons.append(f"relative volume {rv:.2f}x (expansion)")
+    elif rv >= minimum:
+        parts.append(60 + (rv - minimum) / (full - minimum) * 40)
+        reasons.append(f"relative volume {rv:.2f}x building")
+    else:
+        parts.append(_clamp(rv / minimum * 60))
+
+    if snapshot["obv_rising"]:
+        parts.append(100)
+        reasons.append("OBV rising (accumulation)")
+    else:
+        parts.append(30)
+
+    # Up/down volume ratio over last 25 sessions (accumulation pattern).
+    tail = df.tail(25)
+    chg = tail["close"].diff()
+    up_vol = float(tail["volume"][chg > 0].sum())
+    down_vol = float(tail["volume"][chg < 0].sum())
+    ratio = up_vol / down_vol if down_vol else 2.0
+    if ratio >= 1.3:
+        parts.append(100)
+        reasons.append(f"up/down volume ratio {ratio:.2f}")
+    elif ratio >= 1.0:
+        parts.append(70)
+    else:
+        parts.append(30)
+
+    return sum(parts) / len(parts), reasons
+
+
+def relative_strength_score(
+    snapshot: dict, cfg, sector_rs_pct: float | None = None
+) -> tuple[float, list[str]]:
+    reasons = []
+    parts: list[float] = []
+    for p in list(cfg.momentum.rs_periods):
+        rs = snapshot.get(f"rs_{p}d")
+        if rs is None or rs != rs:
+            parts.append(50)
+            continue
+        if rs > 0:
+            parts.append(_clamp(60 + rs * 4))
+            reasons.append(f"outperforming Nifty by {rs:.1f}% over {p} sessions")
+        else:
+            parts.append(_clamp(60 + rs * 6))
+    stock_score = sum(parts) / len(parts)
+
+    # Blend in sector relative strength: leaders in leading sectors rank higher.
+    if sector_rs_pct is not None:
+        blend = float(cfg.sector.blend)
+        sector_score = _clamp(60 + sector_rs_pct * 5)
+        if sector_rs_pct > 0:
+            reasons.append(
+                f"sector outperforming Nifty by {sector_rs_pct:.1f}% "
+                f"over {int(cfg.sector.rs_period)} sessions"
+            )
+        else:
+            reasons.append(f"sector lagging Nifty by {abs(sector_rs_pct):.1f}%")
+        return stock_score * (1 - blend) + sector_score * blend, reasons
+    return stock_score, reasons
+
+
+def composite_score(
+    df: pd.DataFrame,
+    snapshot: dict,
+    fund: dict,
+    industry: str,
+    cfg,
+    sector_rs_pct: float | None = None,
+) -> dict:
+    """Full weighted score with per-component breakdown and reasons."""
+    t_score, t_reasons = trend_score(df, snapshot, cfg)
+    m_score, m_reasons = momentum_score(snapshot, cfg)
+    v_score, v_reasons = volume_score(df, snapshot, cfg)
+    rs_score, rs_reasons = relative_strength_score(snapshot, cfg, sector_rs_pct)
+    f_score, f_pos, f_neg = fundamental_score(fund, industry, cfg)
+    r_score, r_reasons = risk_quality_score(df, snapshot, cfg)
+
+    w = cfg.scoring.weights
+    total = (
+        t_score * float(w.trend)
+        + m_score * float(w.momentum)
+        + v_score * float(w.volume)
+        + rs_score * float(w.relative_strength)
+        + f_score * float(w.fundamentals)
+        + r_score * float(w.risk)
+    )
+
+    from ..core.utils import grade
+
+    components = {
+        "trend": round(t_score, 1),
+        "momentum": round(m_score, 1),
+        "volume": round(v_score, 1),
+        "relative_strength": round(rs_score, 1),
+        "fundamentals": round(f_score, 1),
+        "risk": round(r_score, 1),
+    }
+    weights = {k: float(w.get(k, 0)) for k in components}
+
+    return {
+        "total": round(total, 2),
+        "grade": grade(total),
+        "components": components,
+        "weights": weights,
+        "factor_contributions": {
+            k: round(components[k] * weights[k], 2) for k in components
+        },
+        "reasons": {
+            "trend": t_reasons,
+            "momentum": m_reasons,
+            "volume": v_reasons,
+            "relative_strength": rs_reasons,
+            "fundamental_positives": f_pos,
+            "fundamental_concerns": f_neg,
+            "risk": r_reasons,
+        },
+    }

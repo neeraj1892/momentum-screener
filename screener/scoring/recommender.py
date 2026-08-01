@@ -1,0 +1,109 @@
+"""Trade plan construction: entry zone, stop, targets, expected return,
+confidence, and full explainability — all quantitative, no guessing.
+
+Expected upside = min(distance to overhead resistance, ATR-projected move
+over the holding horizon), clamped to the configured 5-10% band. Stops are
+placed below structural support (base low) or 2x ATR, whichever is nearer
+but still structural.
+"""
+from __future__ import annotations
+
+import math
+
+import pandas as pd
+
+from ..indicators.engine import atr
+
+
+def build_trade_plan(df: pd.DataFrame, snapshot: dict, cfg) -> dict:
+    close = snapshot["close"]
+    atr_val = snapshot["atr"]
+    t = cfg.targets
+
+    # --- Stop loss: structural support vs ATR multiple -------------------
+    base_low = float(df["close"].tail(int(cfg.patterns.base_lookback)).min())
+    atr_stop = close - float(t.stop_atr_multiple) * atr_val
+    stop = max(atr_stop, base_low * 0.99)     # never below support shelf
+    stop = min(stop, close * 0.97)            # at least 3% room to breathe
+    risk_pct = (close - stop) / close * 100
+
+    # --- Expected upside: resistance distance vs ATR projection ----------
+    high_52w = snapshot["high_52w"]
+    resistance_dist_pct = (high_52w / close - 1) * 100
+    horizon = (int(t.holding_days_min) + int(t.holding_days_max)) / 2
+    # ATR random-walk projection with momentum drift factor sqrt(h)
+    atr_proj_pct = (atr_val * math.sqrt(horizon) * 0.8) / close * 100
+
+    if resistance_dist_pct < 1.0:
+        # At/near all-time or 52w high: open sky, use ATR projection alone.
+        raw_upside = atr_proj_pct
+    else:
+        raw_upside = min(resistance_dist_pct, atr_proj_pct)
+    # --- Entry zone: shallow pullback to breakout confirmation -----------
+    buy_low = max(close - 0.5 * atr_val, stop * 1.02)
+    buy_high = close + 0.25 * atr_val
+    breakout_level = float(df["high"].tail(20).max())
+
+    from .plan import assemble_plan
+    return assemble_plan(
+        df, current_price=close, stop=stop, raw_upside=raw_upside,
+        band_min=float(t.min_upside_pct), band_max=float(t.max_upside_pct),
+        hold_min=int(t.holding_days_min), hold_max=int(t.holding_days_max),
+        buy_zone=(buy_low, buy_high),
+        extra={"breakout_confirmation": round(breakout_level, 2)})
+
+
+def confidence_score(score: dict, snapshot: dict, plan: dict) -> float:
+    """0-100 confidence from indicator agreement, score quality, liquidity
+    and risk profile. Deterministic function of already-computed values."""
+    comp = score["components"]
+
+    # Indicator agreement: fraction of weighted components >= 60.
+    # Works for both momentum and value component sets.
+    keys = [k for k in comp if k != "pattern_bonus"]
+    agreement = sum(1 for k in keys if comp[k] >= 60) / len(keys)
+
+    liquidity = min(snapshot["adtv_crore"] / 100, 1.0)  # saturates at Rs 100 Cr
+    rr_quality = min(plan["reward_risk"] / 3.0, 1.0)
+    score_quality = score["total"] / 100
+
+    conf = (agreement * 35 + score_quality * 35 + rr_quality * 20 + liquidity * 10)
+    return round(conf, 1)
+
+
+def build_explanation(symbol: str, name: str, score: dict, snapshot: dict,
+                      plan: dict, vetoes_beaten: list[str]) -> dict:
+    """Structured explainability block for a recommendation."""
+    r = score["reasons"]
+    why_selected = (r["trend"] + r["momentum"])[:6]
+    why_now = []
+    if snapshot["dist_to_52w_high_pct"] <= 5:
+        why_now.append(f"trading {snapshot['dist_to_52w_high_pct']:.1f}% below its "
+                       "52-week high with momentum intact")
+    if r["volume"]:
+        why_now.append(r["volume"][0])
+    if snapshot["macd_bullish"]:
+        why_now.append("MACD freshly aligned bullish")
+
+    risks = list(r["fundamental_concerns"])
+    if snapshot["atr_pct"] > 2.5:
+        risks.append(f"daily range ~{snapshot['atr_pct']:.1f}% — size position accordingly")
+    risks.append("general market pullback would invalidate most momentum setups")
+
+    return {
+        "symbol": symbol,
+        "name": name,
+        "why_selected": why_selected,
+        "why_now": why_now,
+        "indicators_aligned": {
+            "rsi": round(snapshot["rsi"], 1),
+            "adx": round(snapshot["adx"], 1),
+            "macd_bullish": snapshot["macd_bullish"],
+            "rel_volume": round(snapshot["rel_volume"], 2),
+            "beta": round(snapshot["beta"], 2) if snapshot["beta"] == snapshot["beta"] else None,
+            "rs_vs_nifty_63d": round(snapshot.get("rs_63d", float("nan")), 1)
+                                if snapshot.get("rs_63d", float("nan")) == snapshot.get("rs_63d") else None,
+        },
+        "possible_risks": risks,
+        "invalidation_level": plan["stop_loss"],
+    }

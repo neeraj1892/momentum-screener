@@ -1,0 +1,597 @@
+"""FastAPI dashboard: positions, verdicts, picks, alerts, manual triggers.
+
+Run with:  python -m screener ui
+
+Background loop re-evaluates positions every `ui.monitor_interval_minutes`
+and fires a desktop notification whenever a position's verdict changes to
+WARN / REDUCE / EXIT / BOOK ("something fishy" detection). A daily scan can
+also be scheduled (`ui.daily_scan_time`).
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from ..config import Config, load_config
+from ..data.yfinance_provider import YFinanceProvider
+from ..monitor import monitor_positions
+from ..notify import notify
+from ..registry import JsonScanRegistry, _regime_key
+from .state import StateStore
+
+log = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+
+
+class PositionIn(BaseModel):
+    symbol: str
+    entry_price: float
+    entry_date: str
+    stop_loss: float | None = None
+    target: float | None = None
+
+
+class RecoIn(BaseModel):
+    service: str
+    symbol: str
+    stock: str | None = None
+    date: str
+    rec_type: str = "buy"
+    entry: float
+    target: float | None = None
+    stop_loss: float | None = None
+    notes: str = ""
+
+
+class RecoPreviewIn(BaseModel):
+    url: str | None = None  # Google Sheets shareable link
+    content: str | None = None  # pasted CSV/JSON
+    format: str = "csv"
+    service: str = ""
+
+
+class RecoCommitIn(BaseModel):
+    rows: list[dict]
+
+
+class RegimeOut(BaseModel):
+    label: str
+    mode: str
+    breadth_pct: float | None = None
+
+
+class StateOut(BaseModel):
+    monitor: list[dict]
+    picks: list[dict]
+    alerts: list[dict]
+    regime: RegimeOut | None
+    detected_regime: RegimeOut | None = None
+    regime_overridden: bool = False
+    daytrades: list[dict]
+    last_monitor: str | None
+    last_scan: str | None
+    scan_running: bool
+    positions_raw: list[dict]
+
+
+class RecoStateOut(BaseModel):
+    recommendations: list[dict]
+    last_analysis: dict | None
+
+
+class ScanStatusOut(BaseModel):
+    status: str  # "scanning" | "scanned" | "not_available"
+    regime_key: str
+    last_scan_at: str | None = None
+    pick_count: int | None = None
+    reason: str | None = None
+
+
+class ScanReuseOut(BaseModel):
+    ok: bool
+    reused_from: str | None = None
+    reason: str | None = None
+
+
+class ScanHistoryItem(BaseModel):
+    id: str
+    timestamp: str
+    regime: dict | None = None
+    pick_count: int
+
+
+def _label_to_regime(raw: str) -> dict:
+    """Turn a raw dropdown label into the small dict shape `_regime_key`
+    expects. Mirrors pipeline.py's regime_override label/mode derivation so
+    a status/reuse lookup for a given label matches how a scan run with
+    that override was actually stored."""
+    label = (raw or "").strip().lower()
+    mode = "momentum" if label in ("", "bull", "caution") else "value"
+    return {"label": label, "mode": mode}
+
+
+def _latest_auto_scan(registry: JsonScanRegistry) -> dict | None:
+    """Most recent scan that was NOT a manual regime override. Missing
+    `regime_overridden` (pre-Phase-3 records) counts as not-overridden."""
+    for s in registry.all_scans():
+        if not s.get("regime_overridden", False):
+            return s
+    return None
+
+
+def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
+    """provider_factory(ttl_hours) -> MarketDataProvider (injectable for tests)."""
+    cfg = cfg or load_config()
+    ui = cfg.get("ui") or cfg  # tolerate missing section in overrides
+
+    if provider_factory is None:
+
+        def provider_factory(ttl_hours: float):
+            return YFinanceProvider(
+                cache_dir=cfg.data.cache_dir,
+                cache_ttl_hours=ttl_hours,
+                benchmark=cfg.universe.benchmark,
+            )
+
+    state = StateStore(
+        state_dir=cfg.ui.get("state_dir"), positions_file=str(cfg.ui.positions_file)
+    )
+    pick_history_path = state.dir / "pick_history.json"
+    # Same store `run_scan` writes to (default path resolves to the same
+    # file); scoped to state.dir so tests that override ui.state_dir stay
+    # isolated.
+    registry = JsonScanRegistry(path=state.dir / "scan_registry.json")
+    scan_lock = threading.Lock()
+    scan_running = threading.Event()
+
+    app = FastAPI(title="Momentum Screener")
+    app.state.store = state
+    app.state.cfg = cfg
+
+    def run_monitor_cycle(ttl_hours: float, do_notify: bool = True) -> list[dict]:
+        if not state.positions_file.exists() or not state.read_positions_raw():
+            state.set_monitor_results([])
+            return []
+        provider = provider_factory(ttl_hours)
+        results = monitor_positions(state.positions_file, provider, cfg)
+        alerts = state.set_monitor_results(results)
+        # keep pick-history outcomes fresh on the same cadence
+        try:
+            from ..history import PickHistory
+
+            PickHistory(pick_history_path).update_outcomes(
+                provider.get_ohlcv, int(cfg.data.lookback_days)
+            )
+        except Exception:
+            log.warning("pick-history outcome update failed", exc_info=True)
+        if do_notify and bool(cfg.ui.notifications):
+            for a in alerts:
+                notify(f"{a['symbol']}: {a['verdict']}", a["message"])
+        return results
+
+    def run_scan_background(regime_override: str | None = None) -> None:
+        from ..pipeline import run_scan
+
+        scan_running.set()
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            result = run_scan(provider, cfg, regime_override=regime_override)
+            picks = []
+            for c in result.candidates:
+                picks.append({k: v for k, v in c.items() if k != "snapshot"})
+            state.set_picks(
+                picks,
+                regime=result.regime,
+                detected_regime=result.detected_regime,
+                overridden=result.regime_overridden,
+            )
+            from ..history import PickHistory
+
+            PickHistory(pick_history_path).record(
+                picks, source="scan", regime=result.regime
+            )
+            if bool(cfg.ui.notifications):
+                syms = ", ".join(p["symbol"] for p in picks) or "no qualifying stocks"
+                mode = (result.regime or {}).get("mode", "momentum")
+                notify(f"Scan complete ({mode} mode)", f"Top picks: {syms}")
+        except Exception as exc:
+            log.exception("Background scan failed")
+            if bool(cfg.ui.notifications):
+                notify("Scan failed", str(exc)[:150])
+        finally:
+            scan_running.clear()
+
+    # ------------------------------------------------------------------ API
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/api/state", response_model=StateOut)
+    def api_state():
+        snap = state.snapshot()
+        snap["scan_running"] = scan_running.is_set()
+        snap["positions_raw"] = state.read_positions_raw()
+        return snap
+
+    @app.post("/api/refresh")
+    def api_refresh(fresh: bool = False):
+        # fresh=True bypasses the cache entirely (ttl 0)
+        ttl = 0.0 if fresh else float(cfg.ui.monitor_interval_minutes) / 60
+        try:
+            results = run_monitor_cycle(ttl, do_notify=True)
+        except Exception as exc:
+            log.exception("Monitor refresh failed")
+            return {"ok": False, "error": str(exc)[:200]}
+        return {"ok": True, "results": results}
+
+    @app.post("/api/scan")
+    def api_scan(regime: str | None = None):
+        with scan_lock:
+            if scan_running.is_set():
+                return {"ok": False, "message": "scan already running"}
+            scan_running.set()
+        threading.Thread(
+            target=run_scan_background, args=(regime,), daemon=True
+        ).start()
+        return {"ok": True, "message": "scan started"}
+
+    @app.get("/api/scan/status", response_model=ScanStatusOut)
+    def api_scan_status(regime: str = ""):
+        regime = (regime or "").strip()
+        key = _regime_key(_label_to_regime(regime)) if regime else "auto"
+        if scan_running.is_set():
+            return {
+                "status": "scanning",
+                "regime_key": key,
+                "last_scan_at": None,
+                "pick_count": None,
+                "reason": None,
+            }
+        found = (
+            registry.latest_for_regime(key) if regime else _latest_auto_scan(registry)
+        )
+        if found:
+            return {
+                "status": "scanned",
+                "regime_key": key,
+                "last_scan_at": found["timestamp"],
+                "pick_count": len(found.get("candidates", [])),
+                "reason": None,
+            }
+        return {
+            "status": "not_available",
+            "regime_key": key,
+            "last_scan_at": None,
+            "pick_count": None,
+            "reason": (
+                "no auto-detected scan recorded yet"
+                if not regime
+                else "no scan recorded for this regime yet"
+            ),
+        }
+
+    @app.post("/api/scan/reuse", response_model=ScanReuseOut)
+    def api_scan_reuse(regime: str = ""):
+        regime = (regime or "").strip()
+        found = (
+            registry.latest_for_regime(_regime_key(_label_to_regime(regime)))
+            if regime
+            else _latest_auto_scan(registry)
+        )
+        if not found:
+            reason = (
+                "no auto-detected scan recorded yet"
+                if not regime
+                else "no scan recorded for this regime yet"
+            )
+            return {"ok": False, "reason": reason}
+        picks = [
+            {k: v for k, v in c.items() if k != "snapshot"}
+            for c in found.get("candidates", [])
+        ]
+        state.set_picks(
+            picks,
+            regime=found.get("regime"),
+            detected_regime=found.get("detected_regime") or found.get("regime"),
+            overridden=bool(found.get("regime_overridden", False)),
+        )
+        return {"ok": True, "reused_from": found["timestamp"]}
+
+    @app.get("/api/scan/history", response_model=list[ScanHistoryItem])
+    def api_scan_history():
+        return [
+            {
+                "id": s["id"],
+                "timestamp": s["timestamp"],
+                "regime": s.get("regime"),
+                "pick_count": len(s.get("candidates", [])),
+            }
+            for s in registry.all_scans()
+        ]
+
+    @app.post("/api/daytrade")
+    def api_daytrade():
+        """Find today's day-trade setups (uses cached data; run after close)."""
+        from ..daytrade.engine import scan_daytrades
+        from ..data.universe import load_constituents
+
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            uni = load_constituents(bool(cfg.universe.refresh_constituents))
+            histories, meta = {}, {}
+            for row in uni.itertuples(index=False):
+                try:
+                    histories[row.symbol] = provider.get_ohlcv(
+                        row.symbol, int(cfg.data.lookback_days)
+                    )
+                    meta[row.symbol] = (row.name, row.industry)
+                except Exception:
+                    continue
+            benchmark = provider.get_benchmark_ohlcv(int(cfg.data.lookback_days))
+            setups = scan_daytrades(histories, meta, benchmark, cfg)
+            state.set_daytrades(setups)
+            from ..history import PickHistory
+
+            PickHistory(pick_history_path).record(setups, source="daytrade")
+            return {"ok": True, "setups": setups}
+        except Exception as exc:
+            log.exception("Daytrade scan failed")
+            return {"ok": False, "error": str(exc)[:200]}
+
+    @app.post("/api/positions")
+    def api_add_position(pos: PositionIn):
+        state.add_position(pos.model_dump())
+        return {"ok": True}
+
+    @app.delete("/api/positions/{symbol}")
+    def api_remove_position(symbol: str):
+        if not state.remove_position(symbol):
+            raise HTTPException(404, f"no position {symbol.upper()}")
+        return {"ok": True}
+
+    from ..paths import resolve as _resolve
+
+    user_cfg_path = _resolve(str(cfg.ui.get("user_config_file") or "config.user.yaml"))
+
+    @app.get("/api/tqs/status")
+    def api_tqs_status():
+        """Stable contract: engine/versions/evidence counts. The payload
+        shape never changes when the scoring mathematics changes."""
+        try:
+            from ..tqs.service import TQSService
+
+            return {"ok": True, **TQSService(cfg).status()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    @app.get("/api/settings")
+    def api_settings():
+        from .settings import current_settings
+
+        return {
+            "settings": current_settings(cfg),
+            "note": "Saved changes apply to CLI runs immediately and to "
+            "the dashboard after a restart.",
+        }
+
+    @app.post("/api/settings")
+    def api_settings_save(body: dict):
+        from .settings import save_settings, validate_settings
+
+        values = body.get("values", {})
+        errors = validate_settings(values)
+        if errors:
+            return {"ok": False, "errors": errors}
+        save_settings(values, user_cfg_path)
+        return {"ok": True, "restart_required": True, "path": str(user_cfg_path)}
+
+    @app.get("/api/chart/{symbol}")
+    def api_chart(symbol: str, days: int = 180):
+        """Candles for the pick charts (served from the price cache)."""
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            df = provider.get_ohlcv(symbol.upper(), int(cfg.data.lookback_days)).tail(
+                days
+            )
+            candles = [
+                {
+                    "time": str(ts.date()),
+                    "open": round(float(r["open"]), 2),
+                    "high": round(float(r["high"]), 2),
+                    "low": round(float(r["low"]), 2),
+                    "close": round(float(r["close"]), 2),
+                }
+                for ts, r in df.iterrows()
+            ]
+            return {"ok": True, "candles": candles}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    @app.get("/api/picks/history")
+    def picks_history():
+        from ..history import PickHistory
+
+        hist = PickHistory(pick_history_path)
+        return {"summary": hist.summary(), "picks": hist.all()}
+
+    @app.post("/api/picks/history/update")
+    def picks_history_update():
+        from ..history import PickHistory
+
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            changed = PickHistory(pick_history_path).update_outcomes(
+                provider.get_ohlcv, int(cfg.data.lookback_days)
+            )
+            return {"ok": True, "changed": changed}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    # ------------------------------------------------- Recommendation Analyzer
+
+    from ..recoanalyzer.repository import RecommendationRepository
+
+    reco_repo = RecommendationRepository(cfg)
+
+    @app.get("/reco")
+    def reco_page():
+        return FileResponse(STATIC / "reco.html")
+
+    @app.get("/api/reco/state", response_model=RecoStateOut)
+    def reco_state():
+        return {
+            "recommendations": [r.to_dict() for r in reco_repo.all()],
+            "last_analysis": reco_repo.last_analysis(),
+        }
+
+    @app.post("/api/reco/add")
+    def reco_add(r: RecoIn):
+        from ..recoanalyzer.models import Recommendation
+
+        try:
+            rec = reco_repo.add(
+                Recommendation(
+                    service=r.service,
+                    stock=r.stock or r.symbol,
+                    symbol=r.symbol,
+                    date=r.date,
+                    rec_type=r.rec_type,
+                    entry=r.entry,
+                    target=r.target,
+                    stop_loss=r.stop_loss,
+                    notes=r.notes,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "id": rec.id}
+
+    @app.delete("/api/reco/{rec_id}")
+    def reco_delete(rec_id: str):
+        if not reco_repo.remove(rec_id):
+            raise HTTPException(404, f"no recommendation {rec_id}")
+        return {"ok": True}
+
+    def _pipeline():
+        from ..recoanalyzer.importer import ImportPipeline
+
+        provider = provider_factory(float(cfg.data.cache_ttl_hours))
+        return ImportPipeline(cfg, reco_repo, provider=provider)
+
+    @app.post("/api/reco/import/preview")
+    def reco_import_preview(body: RecoPreviewIn):
+        try:
+            pipe = _pipeline()
+            if body.url:
+                source = pipe.source_for(body.url)
+            elif body.content:
+                source = pipe.source_for(body.content, fmt=body.format)
+            else:
+                raise HTTPException(400, "provide url or content")
+            return {"ok": True, "preview": pipe.preview(source, body.service)}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.exception("Import preview failed")
+            return {"ok": False, "error": str(exc)[:300]}
+
+    @app.post("/api/reco/import/commit")
+    def reco_import_commit(body: RecoCommitIn):
+        try:
+            return {"ok": True, "result": _pipeline().commit(body.rows)}
+        except Exception as exc:
+            log.exception("Import commit failed")
+            return {"ok": False, "error": str(exc)[:300]}
+
+    @app.get("/api/reco/mappings")
+    def reco_mappings():
+        from ..recoanalyzer.importer.learning import MappingStore
+
+        return MappingStore().all_mappings()
+
+    @app.delete("/api/reco/mappings")
+    def reco_mappings_reset():
+        from ..recoanalyzer.importer.learning import MappingStore
+
+        MappingStore().reset()
+        return {"ok": True}
+
+    @app.post("/api/reco/analyze")
+    def reco_analyze():
+        from ..recoanalyzer.engine import RecommendationAnalyzer
+
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            analyzer = RecommendationAnalyzer(cfg, provider_override=provider)
+            report = analyzer.analyze(reco_repo)
+            return {"ok": True, "report": report}
+        except Exception as exc:
+            log.exception("Reco analysis failed")
+            return {"ok": False, "error": str(exc)[:300]}
+
+    # -------------------------------------------------------- background loop
+
+    def scheduler_loop(stop: threading.Event):
+        interval = float(cfg.ui.monitor_interval_minutes) * 60
+        last_scan_day = None
+        while not stop.wait(interval):
+            try:
+                run_monitor_cycle(float(cfg.ui.monitor_interval_minutes) / 60)
+            except Exception:
+                log.exception("Scheduled monitor cycle failed")
+            # optional daily scan
+            scan_at = str(cfg.ui.daily_scan_time or "").strip()
+            if scan_at:
+                now = datetime.now()
+                if (
+                    now.strftime("%H:%M") >= scan_at
+                    and last_scan_day != now.date()
+                    and now.weekday() < 5
+                    and not scan_running.is_set()
+                ):
+                    last_scan_day = now.date()
+                    threading.Thread(target=run_scan_background, daemon=True).start()
+
+    app.state.start_scheduler = lambda: _start_scheduler(app, scheduler_loop)
+    app.state.run_monitor_cycle = run_monitor_cycle  # exposed for tests
+    return app
+
+
+def _start_scheduler(app: FastAPI, loop) -> threading.Event:
+    stop = threading.Event()
+    t = threading.Thread(target=loop, args=(stop,), daemon=True)
+    t.start()
+    app.state.scheduler_stop = stop
+    return stop
+
+
+def serve(cfg: Config | None = None) -> None:  # pragma: no cover
+    import uvicorn
+
+    cfg = cfg or load_config()
+    app = create_app(cfg)
+    app.state.start_scheduler()
+    port = int(cfg.ui.port)
+    # initial monitor pass so the dashboard isn't empty on first open
+    threading.Thread(
+        target=lambda: app.state.run_monitor_cycle(
+            float(cfg.ui.monitor_interval_minutes) / 60, do_notify=False
+        ),
+        daemon=True,
+    ).start()
+    print(f"Dashboard: http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    try:
+        import webbrowser
+
+        webbrowser.open(f"http://127.0.0.1:{port}")
+    except Exception:
+        pass
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

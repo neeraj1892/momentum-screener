@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Momentum Screener</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg:    #F7F5F0;  /* gofun 胡粉 — shell-white paper */
+    --card:  #EDEAE2;  /* usuzumi 薄墨 — one step off paper, not a boxed panel */
+    --line:  #DBD5C7;  /* soft warm rule */
+    --text:  #23211D;  /* sumi 墨 — ink */
+    --dim:   #85806F;  /* nezumi 鼠 — secondary text only */
+    --green: #4B5F43;  /* matsuba 松葉 — gains, nothing else */
+    --red:   #9C3B32;  /* enji 臙脂 — losses/exits, nothing else */
+    --amber: #B08830;  /* kohaku 琥珀 — warnings, nothing else */
+    --accent:#2F4858;  /* ai 藍 — the one signal color: primary actions + focus */
+  }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,'Segoe UI',sans-serif; padding:40px; }
+  h1 { font-size:20px; margin-bottom:4px; }
+  h2 { font-size:15px; margin:34px 0 14px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:18px; }
+  .bar { display:flex; gap:10px; flex-wrap:wrap; margin:14px 0; }
+  button { background:var(--accent); border:0; color:#fff; padding:8px 14px; border-radius:8px;
+           font-weight:600; cursor:pointer; font-size:13px; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  button:disabled { opacity:.5; cursor:wait; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:10px; overflow:hidden; }
+  th,td { padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
+  tr:last-child td { border-bottom:0; }
+  .badge { padding:2px 9px; border-radius:20px; font-size:11px; font-weight:700; }
+  .HOLD{background:transparent;color:var(--dim)} .BOOK{background:transparent;color:var(--dim)}
+  .WARN{background:#3a2c10;color:var(--amber)} .REDUCE{background:#3a2c10;color:var(--amber)}
+  .EXIT{background:#3b1a1c;color:var(--red)} .ERROR{background:#3b1a1c;color:var(--red)}
+  .n{background:transparent;color:var(--dim)}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+  .reasons{color:var(--dim); font-size:13px}
+  nav.topnav { display:flex; gap:16px; margin-bottom:16px; }
+  nav.topnav a { color:var(--dim); font-size:13px; font-weight:600; text-decoration:none; padding-bottom:4px; border-bottom:2px solid transparent; }
+  nav.topnav a.active { color:var(--accent); border-bottom-color:var(--accent); }
+  .empty{color:var(--dim); padding:18px; background:var(--card); border-radius:10px}
+  form.add { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  input { background:var(--card); border:1px solid var(--line); color:var(--text);
+          padding:7px 10px; border-radius:8px; font-size:13px; width:130px; }
+  .alert-row td { font-size:12px; }
+  .del { background:transparent; border:0; color:var(--red); cursor:pointer; font-size:15px; padding:0 4px; }
+  #status { font-size:12px; color:var(--dim); align-self:center; }
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <a href="/" class="active">Screener</a>
+  <a href="/reco">Recommendation Analyzer</a>
+</nav>
+<h1>Momentum Screener</h1>
+<div class="bar" id="meta">
+  <span title="Number of open positions with a fresh verdict">Positions checked: <span id="meta-monitor">loading…</span></span>
+  <span title="When the last full scan for top picks completed">Last scan: <span id="meta-scan">loading…</span></span>
+  <span title="Whether a scan is currently running in the background">Scan state: <span id="meta-state">loading…</span></span>
+</div>
+
+<div class="bar">
+  <button id="btn-update" onclick="refresh(false)">Update now</button>
+  <button id="btn-fresh" class="ghost" onclick="refresh(true)">Update (force fresh data)</button>
+  <button id="btn-scan" class="ghost" onclick="scan()">Run full scan</button>
+  <button class="ghost" onclick="toggleSettings()">⚙ Settings</button>
+  <span id="status"></span>
+</div>
+
+<h2 title="The overall trend/volatility backdrop the screener uses to decide which strategy (momentum vs. value) to run">Market regime</h2>
+<div class="sub" id="regime-detected"></div>
+<div class="sub">Your selection:
+  <select id="regime-override" onchange="scan()" style="background:var(--card); border:1px solid var(--line); color:var(--text); padding:7px 10px; border-radius:8px; font-size:13px;">
+    <option value="">Auto-detect (follow the market)</option>
+    <option value="Strong Bull">Strong Bull</option>
+    <option value="Bull">Bull</option>
+    <option value="Early Bull">Early Bull</option>
+    <option value="Sideways">Sideways</option>
+    <option value="Choppy">Choppy</option>
+    <option value="Rotation">Rotation</option>
+    <option value="High Volatility">High Volatility</option>
+    <option value="Distribution">Distribution</option>
+    <option value="Correction">Correction</option>
+    <option value="Bear">Bear</option>
+    <option value="Capitulation">Capitulation</option>
+    <option value="Recovery">Recovery</option>
+  </select>
+  <span id="scan-status-badge" class="badge n"></span>
+  <button id="btn-reuse" class="ghost" style="display:none" onclick="reuseLastScan()"></button>
+</div>
+<div class="sub" id="regime-warning"></div>
+
+<div id="settings-panel" style="display:none">
+  <h2>Settings</h2>
+  <div class="sub" id="settings-note"></div>
+  <div id="settings-body"></div>
+  <div class="bar">
+    <button onclick="saveSettings()">Save settings</button>
+    <span id="settings-status" class="reasons"></span>
+  </div>
+</div>
+
+<h2>Open positions</h2>
+<div id="positions"></div>
+<form class="add" onsubmit="addPos(event)">
+  <input id="f-sym" placeholder="SYMBOL" required>
+  <input id="f-price" placeholder="entry price" type="number" step="0.01" required>
+  <input id="f-date" placeholder="entry date" type="date" required>
+  <input id="f-stop" placeholder="stop (opt)" type="number" step="0.01">
+  <input id="f-target" placeholder="target (opt)" type="number" step="0.01">
+  <button>Add position</button>
+</form>
+
+<h2>Momentum picks</h2>
+<div id="picks-momentum"></div>
+
+<h2>Value picks</h2>
+<div id="picks-value"></div>
+
+<details open><summary><h2 style="display:inline">Alerts</h2></summary>
+<div id="alerts"></div>
+</details>
+
+<details><summary><h2 style="display:inline">Next-day brackets (EOD signals)</h2></summary>
+<button class="ghost" id="btn-dt" onclick="daytrade()" style="margin-left:8px">Find setups</button>
+<div id="daytrades"></div>
+</details>
+
+<details><summary><h2 style="display:inline">Pick history</h2></summary>
+<button class="ghost" onclick="updateHistory()" style="margin-left:8px">Update outcomes</button>
+<div class="sub" id="hist-summary"></div>
+<div id="history"></div>
+</details>
+
+<details><summary><h2 style="display:inline">Scan history</h2></summary>
+<div id="scan-history"></div>
+</details>
+
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+let SETTINGS = null;
+
+async function toggleSettings() {
+  const p = $('settings-panel');
+  p.style.display = p.style.display==='none' ? '' : 'none';
+  if (p.style.display==='none' || SETTINGS) return;
+  const r = await (await fetch('/api/settings')).json();
+  SETTINGS = r.settings;
+  $('settings-note').textContent = r.note;
+  const sections = {};
+  SETTINGS.forEach((s,i)=>{ (sections[s.section] ||= []).push([s,i]); });
+  let h = '';
+  for (const [sec, items] of Object.entries(sections)) {
+    h += `<h2 style="margin-top:14px">${sec}</h2><table>`;
+    for (const [s,i] of items) {
+      const id = 'set-'+i;
+      let input;
+      if (s.type==='boolean')
+        input = `<input type="checkbox" id="${id}" ${s.value?'checked':''} style="width:auto">`;
+      else
+        input = `<input id="${id}" type="${s.type==='string'?'text':'number'}" step="any"
+                 value="${s.value??''}" ${s.min!=null?`min="${s.min}"`:''} ${s.max!=null?`max="${s.max}"`:''}>`;
+      h += `<tr>
+        <td style="width:280px"><b>${s.label}</b>${s.warning?' <span class="badge EXIT">unvalidated</span>':''}</td>
+        <td style="width:170px">${input}<div class="reasons" id="err-${i}" style="color:var(--red)"></div></td>
+        <td class="reasons">${s.help||''}</td></tr>`;
+    }
+    h += '</table>';
+  }
+  $('settings-body').innerHTML = h;
+}
+
+async function saveSettings() {
+  const values = {};
+  SETTINGS.forEach((s,i)=>{
+    const el = $('set-'+i);
+    $('err-'+i).textContent = '';
+    if (s.type==='boolean') { if (el.checked !== !!s.value) values[s.key] = el.checked; }
+    else if (String(el.value) !== String(s.value??'')) {
+      values[s.key] = s.type==='string' ? el.value : Number(el.value);
+    }
+  });
+  if (!Object.keys(values).length) { $('settings-status').textContent='no changes'; return; }
+  const r = await (await fetch('/api/settings', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({values})})).json();
+  if (!r.ok) {
+    for (const [k,msg] of Object.entries(r.errors||{})) {
+      const i = SETTINGS.findIndex(s=>s.key===k);
+      if (i>=0) $('err-'+i).textContent = msg;
+    }
+    $('settings-status').textContent = 'fix the highlighted fields';
+    return;
+  }
+  $('settings-status').textContent =
+    `saved to ${r.path.split('/').pop()} — CLI picks this up immediately; restart the dashboard to apply here`;
+  SETTINGS = null;   // force reload next open
+}
+
+const CHARTS = {};
+async function toggleChart(id, symbol, stop, t1, t2, entry) {
+  const row = $('chartrow-'+id);
+  if (!row) return;
+  row.style.display = row.style.display==='none' ? '' : 'none';
+  if (row.style.display==='none' || CHARTS[id]) return;
+  const holder = $('chart-'+id);
+  holder.textContent = 'loading chart…';
+  try {
+    const r = await (await fetch('/api/chart/'+symbol)).json();
+    if (!r.ok) { holder.textContent = 'chart failed: '+(r.error||''); return; }
+    holder.textContent = '';
+    const chart = LightweightCharts.createChart(holder, {
+      height: 280, layout: {background:{color:'#EDEAE2'}, textColor:'#85806F'},
+      grid: {vertLines:{color:'#DBD5C7'}, horzLines:{color:'#DBD5C7'}},
+      timeScale: {borderColor:'#DBD5C7'}, rightPriceScale:{borderColor:'#DBD5C7'}});
+    const series = chart.addCandlestickSeries({
+      upColor:'#4B5F43', downColor:'#9C3B32',
+      wickUpColor:'#4B5F43', wickDownColor:'#9C3B32', borderVisible:false});
+    series.setData(r.candles);
+    const line = (price, color, title) => price && series.createPriceLine(
+      {price, color, lineWidth:1, lineStyle:2, title});
+    line(entry, '#2F4858', 'entry');
+    line(stop, '#9C3B32', 'stop');
+    line(t1, '#B08830', 'T1');
+    line(t2, '#4B5F43', 'T2');
+    chart.timeScale().fitContent();
+    CHARTS[id] = chart;
+  } catch(e) { holder.textContent = 'chart failed: '+e; }
+}
+const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
+
+const REGIME_INTERPRETATION = {
+  'bull': 'Uptrend — momentum favored',
+  'caution': 'Choppy — be selective',
+  'bear': 'Downtrend — value/defensive favored',
+};
+
+function renderRegime(detected, overridden) {
+  if (!detected) { $('regime-detected').textContent = 'No scan run yet.'; $('regime-warning').textContent = ''; return; }
+  const interp = REGIME_INTERPRETATION[(detected.label||'').toLowerCase()] || '';
+  $('regime-detected').innerHTML =
+    `<b>Auto-detected regime:</b> ${detected.label.toUpperCase()} / ${detected.mode.toUpperCase()}` +
+    (detected.breadth_pct!=null ? ` (breadth ${detected.breadth_pct}%)` : '') +
+    (interp ? ` — ${interp}` : '');
+}
+
+async function load() {
+  const s = await (await fetch('/api/state')).json();
+  $('meta-monitor').textContent = s.last_monitor || 'never';
+  $('meta-scan').textContent = s.last_scan || 'never';
+  $('meta-state').textContent = s.scan_running ? 'SCAN RUNNING…' : 'idle';
+  $('btn-scan').disabled = s.scan_running;
+  $('regime-override').disabled = s.scan_running;
+  renderRegime(s.detected_regime, s.regime_overridden);
+  if (s.regime_overridden && s.detected_regime && s.regime && s.regime.mode !== s.detected_regime.mode) {
+    $('regime-warning').innerHTML = `<span style="color:var(--amber)">⚠ Picks below are forced to your selected regime (${s.regime.label.toUpperCase()} / ${s.regime.mode.toUpperCase()}). This is NOT what the market is currently showing (auto-detected: ${s.detected_regime.label.toUpperCase()} / ${s.detected_regime.mode.toUpperCase()}). Switch to Auto-detect to follow the market.</span>`;
+  } else {
+    $('regime-warning').textContent = '';
+  }
+  renderPositions(s.monitor, s.positions_raw);
+  renderPicks(s.picks);
+  renderDaytrades(s.daytrades, s.last_daytrade);
+  renderAlerts(s.alerts);
+  loadHistory();
+  checkScanStatus();
+  loadScanHistory();
+}
+
+async function checkScanStatus() {
+  const regime = $('regime-override').value;
+  const r = await (await fetch('/api/scan/status?regime=' + encodeURIComponent(regime))).json();
+  const badge = $('scan-status-badge');
+  const btn = $('btn-reuse');
+  if (r.status === 'scanning') {
+    badge.style.color = 'var(--amber)';
+    badge.textContent = 'Scanning…';
+    btn.style.display = 'none';
+  } else if (r.status === 'scanned') {
+    badge.style.color = 'var(--green)';
+    badge.textContent = `Scanned · ${r.last_scan_at} · ${r.pick_count} picks`;
+    btn.textContent = `Use last scan (${r.last_scan_at})`;
+    btn.style.display = '';
+  } else {
+    badge.style.color = 'var(--dim)';
+    badge.textContent = 'Not scanned yet';
+    btn.style.display = 'none';
+  }
+}
+
+async function reuseLastScan() {
+  const regime = $('regime-override').value;
+  $('btn-reuse').disabled = true;
+  await fetch('/api/scan/reuse?regime=' + encodeURIComponent(regime), {method:'POST'});
+  $('btn-reuse').disabled = false;
+  await load();
+}
+
+async function loadScanHistory() {
+  try {
+    const rows = await (await fetch('/api/scan/history')).json();
+    if (!rows.length) { $('scan-history').innerHTML =
+      '<div class="empty">No scans recorded yet.</div>'; return; }
+    let h = '<table><tr><th>Date</th><th>Regime</th><th>Picks</th></tr>';
+    for (const s of rows) {
+      const reg = s.regime || {};
+      const label = reg.label ? `${reg.label.toUpperCase()} / ${(reg.mode||'').toUpperCase()}` : '—';
+      h += `<tr><td>${s.timestamp}</td><td>${label}</td><td>${s.pick_count}</td></tr>`;
+    }
+    $('scan-history').innerHTML = h + '</table>';
+  } catch(e) { /* scan history endpoint absent in older sessions */ }
+}
+
+function renderPositions(rows, raw) {
+  if (!raw.length) { $('positions').innerHTML =
+    '<div class="empty">No positions yet — add one below, or copy positions.example.yaml to positions.yaml.</div>'; return; }
+  const bySym = Object.fromEntries((rows||[]).map(r=>[r.symbol,r]));
+  let h = '<table><tr><th>Stock</th><th>Verdict</th><th>Entry</th><th>Now</th><th>P&L</th><th>Stop</th><th>Target</th><th>Held / left</th><th>Why</th><th></th></tr>';
+  for (const p of raw) {
+    const sym = p.symbol.toUpperCase();
+    const r = bySym[sym] || {};
+    const pnl = r.pnl_pct;
+    h += `<tr>
+      <td><b>${sym}</b></td>
+      <td>${r.verdict==='ERROR'
+            ? `<span class="badge ERROR">ERROR</span><br><span class="reasons">${(r.reasons||['fetch failed'])[0]}</span>`
+            : (r.verdict?`<span class="badge ${r.verdict}">${r.verdict}</span>`:'<span class="reasons">pending…</span>')}</td>
+      <td>₹${fmt(p.entry_price)}<br><span class="reasons">${p.entry_date||''}</span></td>
+      <td>₹${fmt(r.current_price)}</td>
+      <td class="${pnl>0?'pos':pnl<0?'neg':''}">${pnl==null?'—':(pnl>0?'+':'')+fmt(pnl)+'%'}</td>
+      <td>₹${fmt(r.stop_loss ?? p.stop_loss)}</td>
+      <td>₹${fmt(r.target ?? p.target)}</td>
+      <td>${r.sessions_held??'—'} / ${r.sessions_remaining??'—'}</td>
+      <td class="reasons">${(r.reasons||[]).join('<br>')}</td>
+      <td><button class="del" title="remove" onclick="delPos('${sym}')">✕</button></td>
+    </tr>`;
+  }
+  $('positions').innerHTML = h + '</table>';
+}
+
+const COL_HELP = {
+  'Grade': 'Overall quality score for this pick',
+  'Buy zone': 'Suggested price range to enter',
+  'Stop': 'Suggested price to exit if the trade goes wrong, to limit losses',
+  'T1 / T2': 'Target 1 / Target 2: suggested prices to consider taking profit',
+  'Upside': 'Potential percentage gain to the target',
+  'R:R': 'Reward-to-risk: how many rupees you could gain for each rupee you’re risking',
+  'Exit window': 'Suggested timeframe to exit the position',
+};
+const PICK_COLS = ['#','Stock','Grade','Price','Buy zone','Stop','T1 / T2','Upside','R:R','Exit window',''];
+const MODE_EMPTY = {
+  momentum: 'No momentum picks this scan — no stock is showing strong enough trend/relative strength right now.',
+  value: 'No value picks this scan — either no stock is cheap enough on the quality/valuation screen right now, or fundamentals data is unavailable.',
+};
+const MODE_LEAD = {
+  momentum: 'This stock is trending up strongly and outperforming the market.',
+  value: 'This stock looks cheap relative to its quality and financials.',
+};
+
+function pickTableHeader() {
+  return '<tr>' + PICK_COLS.map(c =>
+    `<th${COL_HELP[c] ? ` title="${COL_HELP[c]}"` : ''}>${c}</th>`).join('') + '</tr>';
+}
+
+function renderPicksMode(mode, picks) {
+  const containerId = mode === 'value' ? 'picks-value' : 'picks-momentum';
+  const filtered = (picks || []).filter(p => p.mode === mode);
+  if (!filtered.length) {
+    $(containerId).innerHTML = `<div class="empty">${MODE_EMPTY[mode]}</div>`;
+    return;
+  }
+  let h = '<table>' + pickTableHeader();
+  filtered.forEach((p,i)=>{
+    const t = p.trade_plan;
+    const id = 'pick' + mode + i;
+    h += `<tr>
+      <td>${i+1}</td>
+      <td><b>${p.symbol}</b> ${p.mode==='value'?'<span class="badge BOOK">VALUE</span>':(p.mode==='momentum'?'<span class="badge HOLD">MOMENTUM</span>':'')}<br><span class="reasons">${p.name||''}</span></td>
+      <td><b style="font-size:16px">${p.score.grade||''}</b><br><span class="reasons">${p.score.total}</span></td>
+      <td>₹${fmt(t.current_price)}<br><span class="reasons">as of ${t.as_of}</span></td>
+      <td>₹${fmt(t.buy_zone[0])}–${fmt(t.buy_zone[1])}</td>
+      <td>₹${fmt(t.stop_loss)}</td>
+      <td>₹${fmt(t.target_1)} / ₹${fmt(t.target_2)}</td>
+      <td>${t.expected_upside_pct}%</td><td>${t.reward_risk}</td>
+      <td>${t.exit_window[0]} → ${t.exit_window[1]}${t.earnings_in_window?`<br><span style="color:var(--amber)">⚠ earnings ${t.earnings_in_window}</span>`:''}</td>
+      <td><button class="ghost" onclick="toggleChart('${id}','${p.symbol}',${t.stop_loss},${t.target_1},${t.target_2},${t.entry||t.current_price})">chart</button></td>
+    </tr>
+    <tr id="chartrow-${id}" style="display:none"><td></td><td colspan="10"><div id="chart-${id}" style="height:280px"></div></td></tr>
+    <tr><td></td><td colspan="10">
+      <details><summary class="reasons">details</summary>
+        <div class="reasons">${MODE_LEAD[p.mode]||''}</div>
+        <div class="reasons">${(p.explanation.why_selected||[]).slice(0,3).join(' · ')}</div>
+        <div class="reasons">${factorLine(p)}</div>
+        <div class="reasons">${evLine(p)}</div>
+        <div class="reasons">${tqsLine(p)}</div>
+      </details>
+    </td></tr>`;
+  });
+  $(containerId).innerHTML = h + '</table>';
+}
+
+function renderPicks(picks) {
+  renderPicksMode('momentum', picks);
+  renderPicksMode('value', picks);
+}
+
+function factorLine(p) {
+  const comp = p.score.components || {};
+  const factors = Object.entries(comp).filter(([k])=>k!=='pattern_bonus')
+    .map(([k,v])=>`${k.replace(/_/g,' ')} <b>${Math.round(v)}</b>`).join(' · ');
+  const rm = p.risk_metrics;
+  const vol = rm ? ` &nbsp;|&nbsp; ATR ${rm.atr_pct}% · β ${rm.beta??'n/a'} · ann.vol ${rm.volatility_ann_pct}% · ADTV ₹${rm.adtv_crore} Cr` : '';
+  return 'factors: ' + factors + vol;
+}
+
+function tqsLine(p) {
+  const t = p.tqs;
+  if (!t) return '';
+  if (t.status === 'CALIBRATED')
+    return `TQS <b>${t.score}</b> · ${t.explanation.headline} · confidence ${Math.round(t.confidence.overall*100)}% · <span class="reasons">v:${t.version.algorithm}/${t.version.feature_schema}</span>`;
+  const n = t.evidence ? t.evidence.n : 0;
+  return `TQS <span class="badge n">${t.status}</span> <span class="reasons">${t.explanation.headline} (evidence ${Math.round((t.completeness||0)*100)}% complete · confidence ${Math.round(t.confidence.overall*100)}% · v:${t.version.algorithm})</span>`;
+}
+
+function evLine(p) {
+  const ev = p.evidence;
+  if (!ev) return '';
+  if (!ev.calibrated) return `<span style="color:var(--amber)">⚠ ${ev.note}</span>`;
+  const sign = ev.ev_pct >= 0 ? '+' : '';
+  const col = ev.ev_pct >= 0 ? 'var(--green)' : 'var(--red)';
+  const ci = ev.p_t1_ci_pct ? ` <span style="color:var(--dim)">[${ev.p_t1_ci_pct[0]}–${ev.p_t1_ci_pct[1]}%]</span>` : '';
+  return `evidence (n=${ev.n}, ${ev.note}): P(T1) <b>${ev.p_t1_pct}%</b>${ci} · P(T2) <b>${ev.p_t2_pct}%</b> · P(stop) ${ev.p_stop_pct}% · E[win] +${ev.avg_win_pct}% · E[loss] ${ev.avg_loss_pct}% · <b style="color:${col}">EV ${sign}${ev.ev_pct}%</b>`;
+}
+
+function renderDaytrades(dts, when) {
+  if (!dts || !dts.length) { $('daytrades').innerHTML =
+    '<div class="empty">No day-trade setups stored. Press “Find setups” after market close — bracket orders for the next session (2–5% targets, 1–3 day holds).</div>'; return; }
+  let h = `<div class="sub">generated ${when||''} · orders for ${dts[0].trade_date}</div>` +
+    '<table><tr><th>Stock</th><th>Setup</th><th>Entry</th><th>Stop</th><th>Target</th><th>R:R</th><th>Qty</th><th>Value</th><th>At risk</th><th>If target</th></tr>';
+  for (const s of dts) h += `<tr>
+    <td><b>${s.symbol}</b></td>
+    <td>${s.setup}<br><span class="reasons">${s.note}</span></td>
+    <td>₹${fmt(s.entry)}<br><span class="reasons">${s.entry_type}</span></td>
+    <td>₹${fmt(s.stop_loss)} (−${s.risk_pct}%)</td>
+    <td>₹${fmt(s.target)} (+${s.target_pct}%)</td>
+    <td>${s.reward_risk}</td>
+    <td>${s.qty}</td>
+    <td>₹${fmt(s.position_value)}</td>
+    <td>₹${fmt(s.capital_at_risk)} (${s.capital_at_risk_pct}%)</td>
+    <td class="pos">+₹${fmt(s.potential_profit)}</td>
+  </tr>
+  <tr><td></td><td colspan="9" class="reasons">${s.invalidation}${s.evidence ? '<br>' + (s.evidence.calibrated ? `evidence (${s.evidence.note}): win rate <b>${s.evidence.win_rate_pct}%</b> · E[win] +${s.evidence.avg_win_pct}% · E[loss] ${s.evidence.avg_loss_pct}% · EV ${s.evidence.ev_pct>=0?'+':''}${s.evidence.ev_pct}%` : '⚠ ' + s.evidence.note) : ''}</td></tr>`;
+  $('daytrades').innerHTML = h + '</table>';
+}
+
+async function daytrade() {
+  $('btn-dt').disabled = true; $('status').textContent = 'scanning for day-trade setups…';
+  try {
+    const r = await (await fetch('/api/daytrade', {method:'POST'})).json();
+    $('status').textContent = r.ok ? '' : ('failed: ' + (r.error||''));
+  } catch(e) { $('status').textContent = 'failed: '+e; }
+  $('btn-dt').disabled = false; await load();
+}
+
+const HSTAT = {open:'HOLD', target1_hit:'BOOK', target2_hit:'BOOK',
+  stopped:'EXIT', stopped_after_t1:'WARN', expired:'EXIT', needs_update:'WARN'};
+const HLBL = {open:'OPEN', target1_hit:'T1 HIT ✓', target2_hit:'T2 HIT ✓✓',
+  stopped:'STOPPED ✗', stopped_after_t1:'T1 then stopped',
+  expired:'EXPIRED — review', needs_update:'NEEDS UPDATE'};
+
+async function loadHistory() {
+  try {
+    const h = await (await fetch('/api/picks/history')).json();
+    const s = h.summary;
+    $('hist-summary').textContent = s.total ?
+      `${s.total} picks · ${s.open} open · T1 hit ${s.t1_hit_rate_pct}% · T2 hit ${s.t2_hit_rate_pct}% · stopped ${s.stopped} · expired ${s.expired} · needs update ${s.needs_update} · avg closed return ${s.avg_closed_return_pct}%` : '';
+    if (!h.picks.length) { $('history').innerHTML =
+      '<div class="empty">Picks are recorded automatically every time a scan or day-trade search runs — outcomes tracked to target, stop, or expiry. Click a row for the original reasoning.</div>'; return; }
+    let out = '<table><tr><th>Date</th><th>Stock</th><th>Strategy</th><th>Status</th><th>Entry</th><th>Stop</th><th>T1 / T2</th><th>Return</th><th>Outcome</th></tr>';
+    h.picks.forEach((p,i)=>{
+      const o = p.outcome||{}; const ret = o.return_pct;
+      out += `<tr onclick="toggleReasons(${i})" style="cursor:pointer">
+        <td>${p.picked_on}</td>
+        <td><b>${p.symbol}</b><br><span class="reasons">${p.name||''}</span></td>
+        <td>${p.strategy}${p.score?`<br><span class="reasons">score ${p.score}</span>`:''}</td>
+        <td><span class="badge ${HSTAT[p.status]||'HOLD'}">${HLBL[p.status]||p.status}</span></td>
+        <td>₹${fmt(p.entry_price)}</td><td>₹${fmt(p.stop_loss)}</td>
+        <td>₹${fmt(p.target_1)} / ₹${fmt(p.target_2)}</td>
+        <td class="${ret>0?'pos':ret<0?'neg':''}">${ret==null?'—':(ret>0?'+':'')+fmt(ret)+'%'}</td>
+        <td class="reasons">${o.note||''} ${o.date?`(${o.date})`:''}</td>
+      </tr>
+      <tr id="reasons-${i}" style="display:none"><td></td><td colspan="8" class="reasons">
+        <b>Why selected:</b> ${(p.reasons.why_selected||[]).join(' · ')||'—'}<br>
+        ${(p.reasons.why_now||[]).length?`<b>Why then:</b> ${p.reasons.why_now.join(' · ')}<br>`:''}
+        <b>Known risks at pick time:</b> ${(p.reasons.risks||[]).join(' · ')||'—'}<br>
+        <b>Regime at pick:</b> ${p.regime_at_pick||'—'} · exit window ${p.exit_window[0]||'—'} → ${p.exit_window[1]||'—'}
+        ${o.t1_date?` · T1 reached ${o.t1_date}`:''}
+        ${o.current_price?` · now ₹${fmt(o.current_price)}`:''}
+      </td></tr>`;
+    });
+    $('history').innerHTML = out + '</table>';
+  } catch(e) { /* history endpoint absent in older sessions */ }
+}
+
+function toggleReasons(i) {
+  const el = $('reasons-'+i);
+  el.style.display = el.style.display==='none' ? '' : 'none';
+}
+
+async function updateHistory() {
+  $('status').textContent = 'updating pick outcomes…';
+  const r = await (await fetch('/api/picks/history/update', {method:'POST'})).json();
+  $('status').textContent = r.ok ? `updated ${r.changed} pick(s)` : ('failed: '+(r.error||''));
+  await loadHistory();
+}
+
+function renderAlerts(alerts) {
+  if (!alerts || !alerts.length) { $('alerts').innerHTML =
+    '<div class="empty">No alerts. You’ll be notified here (and on your desktop) when a position’s verdict changes.</div>'; return; }
+  let h = '<table>';
+  for (const a of alerts) h += `<tr class="alert-row">
+    <td>${a.time.replace('T',' ')}</td><td><b>${a.symbol}</b></td>
+    <td><span class="badge ${a.verdict}">${a.verdict}</span></td>
+    <td class="reasons">${a.message}</td></tr>`;
+  $('alerts').innerHTML = h + '</table>';
+}
+
+async function refresh(fresh) {
+  const b = fresh ? $('btn-fresh') : $('btn-update');
+  b.disabled = true; $('status').textContent = 'updating positions…';
+  try { await fetch('/api/refresh?fresh='+fresh, {method:'POST'}); await load(); $('status').textContent=''; }
+  catch(e){ $('status').textContent = 'update failed: '+e; }
+  b.disabled = false;
+}
+
+async function scan() {
+  const regime = $('regime-override').value;
+  $('btn-scan').disabled = true; $('status').textContent = 'scan started — this can take a while…';
+  await fetch('/api/scan' + (regime ? '?regime=' + encodeURIComponent(regime) : ''), {method:'POST'});
+  await load();
+
+  scanPolling = true;
+  const poll = setInterval(async () => {
+    try {
+      const s = await (await fetch('/api/state')).json();
+      if (!s.scan_running) {
+        clearInterval(poll);
+        scanPolling = false;
+        $('status').textContent = '';
+        await load();
+      }
+    } catch(e) {}
+  }, 2000);
+}
+
+async function addPos(ev) {
+  ev.preventDefault();
+  const body = { symbol:$('f-sym').value, entry_price:+$('f-price').value,
+                 entry_date:$('f-date').value,
+                 stop_loss:$('f-stop').value?+$('f-stop').value:null,
+                 target:$('f-target').value?+$('f-target').value:null };
+  await fetch('/api/positions', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  ev.target.reset(); await refresh(false);
+}
+
+async function delPos(sym) {
+  if (!confirm('Remove '+sym+' from tracked positions?')) return;
+  await fetch('/api/positions/'+sym, {method:'DELETE'}); await load();
+}
+
+let scanPolling = false;
+load();
+setInterval(() => { if (!scanPolling) load(); }, 60000);   // re-render every minute (server monitors on its own schedule)
+</script>
+</body>
+</html>

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recommendation Analyzer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg:    #F7F5F0;  /* gofun 胡粉 — shell-white paper */
+    --card:  #EDEAE2;  /* usuzumi 薄墨 — one step off paper, not a boxed panel */
+    --line:  #DBD5C7;  /* soft warm rule */
+    --text:  #23211D;  /* sumi 墨 — ink */
+    --dim:   #85806F;  /* nezumi 鼠 — secondary text only */
+    --green: #4B5F43;  /* matsuba 松葉 — gains, nothing else */
+    --red:   #9C3B32;  /* enji 臙脂 — losses/exits, nothing else */
+    --amber: #B08830;  /* kohaku 琥珀 — warnings, nothing else */
+    --accent:#2F4858;  /* ai 藍 — the one signal color: primary actions + focus */
+  }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--text); font:13px/1.5 -apple-system,'Segoe UI',sans-serif; padding:24px; }
+  h1 { font-size:20px; margin-bottom:4px; }
+  h2 { font-size:14px; margin:24px 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:14px; }
+  a { color:var(--accent); text-decoration:none; }
+  nav.topnav { display:flex; gap:16px; margin-bottom:16px; }
+  nav.topnav a { color:var(--dim); font-size:13px; font-weight:600; padding-bottom:4px; border-bottom:2px solid transparent; }
+  nav.topnav a.active { color:var(--accent); border-bottom-color:var(--accent); }
+  .bar { display:flex; gap:10px; flex-wrap:wrap; margin:12px 0; align-items:center; }
+  button { background:var(--accent); border:0; color:#fff; padding:8px 14px; border-radius:8px;
+           font-weight:600; cursor:pointer; font-size:13px; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  button:disabled { opacity:.5; cursor:wait; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:10px; overflow:hidden; }
+  th,td { padding:9px 11px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
+  th { color:var(--dim); font-size:10px; text-transform:uppercase; letter-spacing:.05em; cursor:pointer; user-select:none; }
+  th:hover { color:var(--text); }
+  tr:last-child td { border-bottom:0; }
+  .badge { padding:2px 8px; border-radius:20px; font-size:10px; font-weight:700; white-space:nowrap; }
+  .g{background:#173325;color:var(--green)} .b{background:#14324a;color:var(--accent)}
+  .a{background:#3a2c10;color:var(--amber)} .r{background:#3b1a1c;color:var(--red)}
+  .n{background:#22262f;color:var(--dim)}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+  .reasons{color:var(--dim); font-size:13px; white-space:normal;}
+  .empty{color:var(--dim); padding:18px; background:var(--card); border-radius:10px}
+  form.add { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  input,select,textarea { background:var(--card); border:1px solid var(--line); color:var(--text);
+          padding:7px 10px; border-radius:8px; font-size:12px; }
+  input { width:118px; }
+  textarea { width:100%; height:90px; font-family:monospace; }
+  .del { background:transparent; border:0; color:var(--red); cursor:pointer; padding:0 4px; }
+  #status { font-size:12px; color:var(--dim); }
+  .wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <a href="/">Screener</a>
+  <a href="/reco" class="active">Recommendation Analyzer</a>
+</nav>
+<h1>Recommendation Analyzer</h1>
+<div class="sub">Independent due diligence on externally-recommended stocks. The service name is metadata —
+identical quantitative standards for every source.</div>
+
+<div class="bar">
+  <button id="btn-analyze" onclick="analyze()">Analyze all recommendations</button>
+  <span id="status"></span>
+  <select id="service-filter" onchange="render(STATE)" style="margin-left:auto">
+    <option value="">All Services</option>
+  </select>
+</div>
+<div class="sub" id="regime"></div>
+
+<h2>Comparison dashboard <span class="reasons">(click any column to sort)</span></h2>
+<div class="wrap" id="results"></div>
+
+<h2>Portfolio fit</h2>
+<div id="pfit"></div>
+
+<h2>Service analytics <span class="reasons">(reporting only — never biases scoring)</span></h2>
+<div id="analytics"></div>
+
+<h2>Add recommendation</h2>
+<form class="add" onsubmit="addReco(event)">
+  <input id="f-service" placeholder="service *" required>
+  <input id="f-symbol" placeholder="NSE symbol *" required>
+  <input id="f-date" type="date" required>
+  <select id="f-type">
+    <option value="buy">Buy</option><option value="accumulate">Accumulate</option>
+    <option value="hold">Hold</option><option value="swing">Swing</option>
+    <option value="long term">Long Term</option><option value="intraday">Intraday</option>
+  </select>
+  <input id="f-entry" type="number" step="0.01" placeholder="entry *" required>
+  <input id="f-target" type="number" step="0.01" placeholder="target">
+  <input id="f-stop" type="number" step="0.01" placeholder="stop loss">
+  <input id="f-notes" placeholder="notes" style="width:200px">
+  <button>Add</button>
+</form>
+
+<h2>Import from Google Sheets / paste</h2>
+<div class="bar">
+  <input id="gs-url" placeholder="Google Sheets shareable link" style="width:420px">
+  <input id="imp-service" placeholder="default service">
+  <button onclick="previewImport('url')">Preview sheet</button>
+</div>
+<textarea id="imp" placeholder="...or paste CSV / JSON here (headers auto-detected: Company, Call Price, Objective, Cut Loss, ...)"></textarea>
+<div class="bar">
+  <select id="imp-fmt"><option value="csv">CSV</option><option value="json">JSON</option></select>
+  <button class="ghost" onclick="previewImport('paste')">Preview pasted data</button>
+</div>
+<div id="preview"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
+let STATE = null, LAST = null, sortKey = 'rank', sortAsc = true;
+
+const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'n',
+  'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
+const HEALTH_CLASS = {'Improved':'g','Still attractive':'g','Neutral':'n',
+  'Deteriorated':'r','Expired':'r','Already achieved target':'b',
+  'Hit stop loss':'r','Too extended':'a'};
+
+// Plain-language glossary for jargon verdicts/health/components/reasons.
+// Display-only — never mutates underlying scores/data, just relabels the view.
+const GLOSSARY = {
+  verdict: {
+    'Too Late': 'Already ran up — entry looks late',
+    'Wait for Pullback': 'Good stock, wait for a dip',
+    'Accumulate': 'Buy gradually',
+    'Watchlist': 'Keep an eye on it',
+  },
+  health: {
+    'Too extended': 'Stretched — risen a lot fast',
+    'Deteriorated': 'Weaker than when recommended',
+    'Still attractive': 'Still looks good',
+  },
+  component: {
+    'market_compatibility': 'Fits current market?',
+    'relative_strength': 'Beating the index?',
+    'technical': 'Chart trend',
+    'momentum': 'Recent strength',
+  },
+};
+const gloss = (cat, key) => (GLOSSARY[cat] && GLOSSARY[cat][key]) || key;
+const componentLabel = k => GLOSSARY.component[k] || k.replace(/_/g,' ');
+const reasonText = s => !s ? s : s
+  .replace(/distribution days/g, 'heavy selling days')
+  .replace(/reward_risk/g, 'gain per rupee risked')
+  .replace(/MFE\/MAE/g, 'best/worst it reached after the call')
+  .replace(/ADX (\d+) confirms trend strength/g, 'trend is strong and steady (ADX $1)');
+
+async function load() {
+  const s = await (await fetch('/api/reco/state')).json();
+  STATE = s;
+  LAST = s.last_analysis;
+  render(s);
+}
+
+function render(s) {
+  const recs = s.recommendations || [];
+  if (LAST && LAST.regime) {
+    $('regime').textContent = `Market regime at last analysis: ${LAST.regime.label} · generated ${LAST.generated}`;
+  }
+  const results = LAST ? LAST.results.filter(r=>r.status==='ok') : [];
+  
+  const svcFilter = $('service-filter');
+  const allSvcs = [...new Set(recs.map(r=>r.service))].sort();
+  const currSvc = svcFilter.value;
+  svcFilter.innerHTML = '<option value="">All Services</option>' + allSvcs.map(svc => `<option value="${svc}" ${svc===currSvc?'selected':''}>${svc}</option>`).join('');
+
+  const activeSvc = svcFilter.value;
+  const filteredRecs = activeSvc ? recs.filter(r => r.service === activeSvc) : recs;
+
+  const byId = Object.fromEntries(results.map(r=>[r.id,r]));
+  if (!filteredRecs.length) {
+    $('results').innerHTML = '<div class="empty">No recommendations yet — add one below or bulk-import.</div>';
+  } else {
+    const rows = filteredRecs.map(rec => {
+      const r = byId[rec.id];
+      return {rec, r,
+        rank: r?r.rank:999, service: rec.service, symbol: rec.symbol,
+        score: r?r.scores.overall:null, grade: r?r.scores.grade:null,
+        risk: r?r.risk_metrics.atr_pct:null,
+        expret: r?r.entry_validation.expected_return_pct:null,
+        health: r?r.health:'—', verdict: r?r.verdict:'not analyzed',
+        compat: r?r.scores.components.market_compatibility:null,
+        trend: r?r.scores.components.technical:null,
+        mom: r?r.scores.components.momentum:null,
+        age: r?r.timeline.age_days:null, entry: rec.entry,
+        current: r?r.entry_validation.current_price:null,
+        dist: r?r.entry_validation.distance_from_entry_pct:null,
+        prog: r?r.timeline.target_progress_pct:null};
+    });
+    rows.sort((a,b)=>{
+      const va=a[sortKey], vb=b[sortKey];
+      if (va==null) return 1; if (vb==null) return -1;
+      return (va<vb?-1:va>vb?1:0)*(sortAsc?1:-1);
+    });
+    const cols = [['rank','#'],['service','Service'],['symbol','Stock'],['score','Grade'],
+      ['risk','Volatility %'],['expret','Exp. return %'],['compat','Market fit'],
+      ['trend','Trend'],['mom','Mom'],['age','Age(d)'],['entry','RecEntry'],
+      ['current','Now'],['dist','vs entry %'],['prog','Target progress %'],['health','Health'],['verdict','Verdict']];
+    const COL_HELP = {
+      risk: 'Average daily price swing as a percent of price — higher means more volatile',
+      expret: 'Expected percentage return if the target is hit',
+      compat: 'How well this stock fits the current market regime',
+      dist: 'Percentage change from the original entry price',
+      prog: 'How far the price has moved toward the target so far',
+    };
+    let h = '<table><tr>' + cols.map(([k,l])=>`<th onclick="sortBy('${k}')"${COL_HELP[k]?` title="${COL_HELP[k]}"`:''}>${l}${sortKey===k?(sortAsc?' ▲':' ▼'):''}</th>`).join('') + '<th></th></tr>';
+    for (const x of rows) {
+      h += `<tr>
+        <td>${x.rank===999?'—':x.rank}</td><td>${x.service}</td>
+        <td><b>${x.symbol}</b><br><span class="reasons">${x.rec.rec_type}</span></td>
+        <td><b style="font-size:15px">${x.grade||'—'}</b> <span class="reasons">${fmt(x.score)}</span></td><td>${fmt(x.risk)}</td>
+        <td>${fmt(x.expret)}</td><td>${fmt(x.compat)}</td><td>${fmt(x.trend)}</td><td>${fmt(x.mom)}</td>
+        <td>${x.age??'—'}</td><td>₹${fmt(x.entry)}</td><td>₹${fmt(x.current)}</td>
+        <td class="${x.dist>0?'pos':x.dist<0?'neg':''}">${x.dist==null?'—':(x.dist>0?'+':'')+fmt(x.dist)}</td>
+        <td>${x.prog==null?'—':fmt(x.prog)}</td>
+        <td><span class="badge ${HEALTH_CLASS[x.health]||'n'}" title="${x.health}">${gloss('health',x.health)}</span></td>
+        <td><span class="badge ${VERDICT_CLASS[x.verdict]||'n'}" title="${x.verdict}">${gloss('verdict',x.verdict)}</span></td>
+        <td><button class="del" onclick="delReco('${x.rec.id}')">✕</button></td>
+      </tr>`;
+      if (x.r) {
+        const ev = x.r.historical_evidence;
+        const contrib = Object.entries(x.r.scores.factor_contributions)
+          .map(([k,v])=>`${componentLabel(k)} ${v}`).join(' · ');
+        const reasons = reasonText((x.r.component_reasons.technical||[]).concat(x.r.component_reasons.market_compatibility||[]).join(' · '));
+        h += `<tr><td></td><td colspan="17" class="reasons">
+          contributions: ${contrib}<br>
+          ${reasons}
+          ${ev&&ev.calibrated?`<br>evidence (${ev.note}): P(T1) ${ev.p_t1_pct}% · P(T2) ${ev.p_t2_pct}% · EV ${ev.ev_pct>=0?'+':''}${ev.ev_pct}%`:''}
+          ${x.r.risk_metrics.risk_vetoes.length?`<br><span style="color:var(--amber)">flags: ${reasonText(x.r.risk_metrics.risk_vetoes.join('; '))}</span>`:''}
+        </td></tr>`;
+      }
+    }
+    $('results').innerHTML = h + '</table>';
+  }
+  renderPfit(); renderAnalytics();
+}
+
+function renderPfit() {
+  if (!LAST || !LAST.portfolio_fit) { $('pfit').innerHTML = '<div class="empty">Run an analysis first.</div>'; return; }
+  const p = LAST.portfolio_fit;
+  let h = `<div class="sub">actionable: ${p.actionable} · shortlist: ${p.shortlist.map(s=>`<b>${s.symbol}</b> (${s.verdict}, ${s.score})`).join(', ')||'—'}</div>`;
+  for (const s of p.skipped) h += `<div class="reasons">skipped ${s.symbol}: ${s.reason}</div>`;
+  for (const [sec,syms] of Object.entries(p.duplicate_sector_exposure||{}))
+    h += `<div class="reasons">⚠ duplicate sector exposure — ${sec}: ${syms.join(', ')}</div>`;
+  for (const f of p.correlation_flags||[])
+    h += `<div class="reasons">⚠ correlation ${f.pair.join('/')} = ${f.correlation}</div>`;
+  if (p.beta && p.beta.average!=null) h += `<div class="reasons">avg beta ${p.beta.average}${p.beta.high_beta_names.length?` · high beta: ${p.beta.high_beta_names.join(', ')}`:''}</div>`;
+  $('pfit').innerHTML = h;
+}
+
+function renderAnalytics() {
+  const a = LAST && LAST.analytics;
+  if (!a || !Object.keys(a.services||{}).length) {
+    $('analytics').innerHTML = '<div class="empty">Analytics appear after recommendations build tracked history.</div>'; return; }
+  let h = '<table><tr><th>Service</th><th>Recos</th><th>Avg return</th><th>Win rate</th><th>Best</th><th>Worst</th></tr>';
+  for (const [svc,st] of Object.entries(a.services))
+    h += `<tr><td><b>${svc}</b>${svc===a.best_service?' 🏆':''}${svc===a.worst_service&&a.best_service!==a.worst_service?' ⚠':''}</td>
+      <td>${st.recommendations}</td><td class="${st.avg_return_pct>=0?'pos':'neg'}">${st.avg_return_pct}%</td>
+      <td>${st.win_rate_pct}%</td><td>${st.best_pct}%</td><td>${st.worst_pct}%</td></tr>`;
+  $('analytics').innerHTML = h + '</table>';
+}
+
+function sortBy(k){ if (sortKey===k) sortAsc=!sortAsc; else {sortKey=k; sortAsc=true;} load(); }
+
+async function analyze() {
+  $('btn-analyze').disabled = true; $('status').textContent = 'analyzing (fetching market data)…';
+  try {
+    const r = await (await fetch('/api/reco/analyze', {method:'POST'})).json();
+    $('status').textContent = r.ok ? '' : 'failed: ' + (r.error||'');
+  } catch(e){ $('status').textContent = 'failed: '+e; }
+  $('btn-analyze').disabled = false; await load();
+}
+
+async function addReco(ev) {
+  ev.preventDefault();
+  const body = {service:$('f-service').value, symbol:$('f-symbol').value,
+    date:$('f-date').value, rec_type:$('f-type').value, entry:+$('f-entry').value,
+    target:$('f-target').value?+$('f-target').value:null,
+    stop_loss:$('f-stop').value?+$('f-stop').value:null, notes:$('f-notes').value};
+  const r = await fetch('/api/reco/add', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if (!r.ok) { $('status').textContent = (await r.json()).detail || 'add failed'; return; }
+  ev.target.reset(); await load();
+}
+
+let PREVIEW = null;
+
+async function previewImport(mode) {
+  $('status').textContent = 'analysing sheet…';
+  const body = mode==='url'
+    ? {url:$('gs-url').value, service:$('imp-service').value}
+    : {content:$('imp').value, format:$('imp-fmt').value, service:$('imp-service').value};
+  const r = await (await fetch('/api/reco/import/preview', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})).json();
+  if (!r.ok) { $('status').textContent = 'preview failed: '+(r.error||''); return; }
+  PREVIEW = r.preview; $('status').textContent='';
+  renderPreview();
+}
+
+function renderPreview() {
+  const p = PREVIEW; if (!p) return;
+  const rep = p.report;
+  let h = `<div class="sub">worksheets: ${p.worksheets.join(', ')} ·
+    read ${rep.rows_read} · valid ${rep.rows_valid} · warnings ${rep.rows_with_warnings} ·
+    partial ${rep.rows_partial} · review ${rep.rows_requiring_review} ·
+    duplicate ${rep.rows_duplicate} · invalid ${rep.rows_invalid} ·
+    ticker resolution ${rep.ticker_resolution_success_pct}% (avg conf ${rep.avg_match_confidence}) ·
+    generated E/T/S: ${rep.generated_entry_count}/${rep.generated_target_count}/${rep.generated_stop_count}</div>`;
+  h += '<table><tr><th>Row</th><th>Company</th><th>Ticker</th><th>Status</th><th>Conf</th><th>Warnings / problem</th><th>Action</th></tr>';
+  p.rows.forEach((r,i)=>{
+    const importable = ['VALID','VALID_WITH_WARNINGS','PARTIAL'].includes(r.status);
+    const review = r.status==='REQUIRES_REVIEW';
+    const cls = r.status==='VALID'?'g':importable?'a':review?'b':'r';
+    const cands = (r.resolution&&r.resolution.candidates||[])
+      .map(c=>`${c.symbol} (${c.confidence})`).join(', ');
+    h += `<tr>
+      <td>${r.row}</td>
+      <td>${r.company||'—'}<br><span class="reasons">${r.worksheet}</span></td>
+      <td>${r.resolved_symbol||'—'}${review?`<br><input style="width:110px" placeholder="type symbol" onchange="PREVIEW.rows[${i}].symbol_override=this.value">`:''}
+          ${cands?`<br><span class="reasons">${cands}</span>`:''}</td>
+      <td><span class="badge ${cls}">${r.status}</span></td>
+      <td>${r.confidence??''}</td>
+      <td class="reasons">${(r.warnings||[]).join('<br>')||r.problem||''}
+          ${r.suggested_fix?`<br><i>${r.suggested_fix}</i>`:''}</td>
+      <td>${(importable||review)?`<select onchange="PREVIEW.rows[${i}].user_action=this.value">
+        <option value="import">import</option><option value="skip">skip</option></select>`:'—'}</td>
+    </tr>`;
+  });
+  h += `</table><div class="bar"><button onclick="commitImport()">Import selected rows</button>
+    <span class="reasons">REQUIRES_REVIEW rows import only after you type a symbol (saved as a confirmed mapping for future imports).</span></div>`;
+  $('preview').innerHTML = h;
+}
+
+async function commitImport() {
+  const r = await (await fetch('/api/reco/import/commit', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({rows: PREVIEW.rows})})).json();
+  $('status').textContent = r.ok
+    ? `imported ${r.result.imported}, skipped ${r.result.skipped.length}`
+    : 'import failed: '+(r.error||'');
+  $('preview').innerHTML=''; PREVIEW=null; await load();
+}
+
+async function delReco(id) {
+  if (!confirm('Remove this recommendation?')) return;
+  await fetch('/api/reco/'+encodeURIComponent(id), {method:'DELETE'}); await load();
+}
+
+load();
+</script>
+</body>
+</html>

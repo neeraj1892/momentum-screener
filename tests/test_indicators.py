@@ -1,0 +1,63 @@
+import numpy as np
+import pandas as pd
+
+from screener.indicators import engine as ind
+from tests.conftest import make_ohlcv
+
+
+def test_ema_converges_to_constant():
+    s = pd.Series([100.0] * 300)
+    assert abs(ind.ema(s, 20).iloc[-1] - 100.0) < 1e-9
+
+
+def test_rsi_bounds_and_direction():
+    up = pd.Series(np.linspace(100, 200, 100))
+    down = pd.Series(np.linspace(200, 100, 100))
+    assert ind.rsi(up).iloc[-1] > 70
+    assert ind.rsi(down).iloc[-1] < 30
+    r = ind.rsi(make_ohlcv()["close"])
+    assert ((r.dropna() >= 0) & (r.dropna() <= 100)).all()
+
+
+def test_macd_bullish_in_uptrend():
+    up = pd.Series(np.linspace(100, 180, 200))
+    m = ind.macd(up)
+    assert m["macd"].iloc[-1] > 0
+
+
+def test_atr_positive_and_scales_with_vol():
+    calm = make_ohlcv(daily_vol=0.005, seed=3)
+    wild = make_ohlcv(daily_vol=0.03, seed=3)
+    assert ind.atr(calm).iloc[-1] > 0
+    assert ind.atr(wild).iloc[-1] > ind.atr(calm).iloc[-1]
+
+
+def test_adx_higher_in_trend_than_chop():
+    trend = make_ohlcv(daily_drift=0.004, daily_vol=0.008, seed=5)
+    chop = make_ohlcv(daily_drift=0.0, daily_vol=0.02, seed=5)
+    assert ind.adx(trend).iloc[-1] > ind.adx(chop).iloc[-1]
+
+
+def test_beta_of_benchmark_is_one():
+    df = make_ohlcv(seed=11)
+    assert abs(ind.beta(df["close"], df["close"]) - 1.0) < 1e-9
+
+
+def test_relative_strength_sign():
+    strong = pd.Series(np.linspace(100, 130, 100))
+    weak = pd.Series(np.linspace(100, 105, 100))
+    strong.index = weak.index = pd.bdate_range(end="2026-07-31", periods=100)
+    assert ind.relative_strength(strong, weak, 63) > 0
+    assert ind.relative_strength(weak, strong, 63) < 0
+
+
+def test_obv_rises_on_up_moves():
+    df = make_ohlcv(daily_drift=0.005, daily_vol=0.004, seed=13)
+    obv = ind.obv(df)
+    assert obv.iloc[-1] > obv.iloc[50]
+
+
+def test_snapshot_deterministic(cfg, uptrend, benchmark):
+    a = ind.compute_snapshot(uptrend, benchmark, cfg)
+    b = ind.compute_snapshot(uptrend.copy(), benchmark.copy(), cfg)
+    assert a == b

@@ -1,0 +1,112 @@
+"""Synthetic, seeded OHLCV fixtures — deterministic across runs."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from screener.config import load_config  # noqa: E402
+
+
+def make_ohlcv(days: int = 400, start_price: float = 500.0,
+               daily_drift: float = 0.0008, daily_vol: float = 0.012,
+               seed: int = 42, base_volume: float = 1_000_000) -> pd.DataFrame:
+    """Geometric random walk with seeded RNG -> reproducible OHLCV."""
+    rng = np.random.default_rng(seed)
+    rets = rng.normal(daily_drift, daily_vol, days)
+    close = start_price * np.exp(np.cumsum(rets))
+    spread = np.abs(rng.normal(0.006, 0.003, days))
+    high = close * (1 + spread)
+    low = close * (1 - spread)
+    open_ = np.concatenate([[start_price], close[:-1]]) * (1 + rng.normal(0, 0.002, days))
+    volume = base_volume * np.exp(rng.normal(0, 0.3, days))
+    idx = pd.bdate_range(end="2026-07-31", periods=days)
+    return pd.DataFrame({"open": open_, "high": high, "low": low,
+                         "close": close, "volume": volume}, index=idx)
+
+
+def make_uptrend(days: int = 400, seed: int = 7) -> pd.DataFrame:
+    """Healthy uptrend: positive drift, moderate vol, volume expansion late."""
+    df = make_ohlcv(days, daily_drift=0.0016, daily_vol=0.011, seed=seed)
+    # gentle late-stage volume expansion + tightening range (constructive base)
+    df.iloc[-15:, df.columns.get_loc("volume")] *= 1.8
+    # deterministic constructive finish: last 10 sessions grind mildly higher
+    anchor = df["close"].iloc[-11]
+    grind = anchor * (1 + 0.004 * np.arange(1, 11))
+    df.iloc[-10:, df.columns.get_loc("close")] = grind
+    df["high"] = df[["high", "close"]].max(axis=1)
+    df["low"] = df[["low", "close"]].min(axis=1)
+    return df
+
+
+def make_downtrend(days: int = 400, seed: int = 9) -> pd.DataFrame:
+    return make_ohlcv(days, daily_drift=-0.0015, daily_vol=0.016, seed=seed)
+
+
+def make_value_setup(days_up: int = 250, days_down: int = 100,
+                     days_stab: int = 60, seed: int = 25) -> pd.DataFrame:
+    """Quality-stock chart: long rise, ~30% decline, then stabilization."""
+    rng = np.random.default_rng(seed)
+    r1 = rng.normal(0.0015, 0.009, days_up)
+    r2 = rng.normal(-0.0034, 0.010, days_down)     # ~-35% leg down
+    r3 = rng.normal(0.0004, 0.004, days_stab)      # basing, gentle recovery
+    rets = np.concatenate([r1, r2, r3])
+    close = 500 * np.exp(np.cumsum(rets))
+    days = len(rets)
+    spread = np.abs(rng.normal(0.005, 0.002, days))
+    df = pd.DataFrame({
+        "open": np.concatenate([[500], close[:-1]]),
+        "high": close * (1 + spread),
+        "low": close * (1 - spread),
+        "close": close,
+        "volume": 1_000_000 * np.exp(rng.normal(0, 0.3, days)),
+    }, index=pd.bdate_range(end="2026-07-31", periods=days))
+    return df
+
+
+def make_bear_benchmark(days: int = 400, seed: int = 23) -> pd.DataFrame:
+    """Benchmark in a clear downtrend: below falling 200 EMA."""
+    return make_ohlcv(days, daily_drift=-0.0012, daily_vol=0.009, seed=seed)
+
+
+def make_bull_benchmark(days: int = 400, seed: int = 1) -> pd.DataFrame:
+    """Benchmark in a clear uptrend: above rising 200 EMA, 50 > 200."""
+    return make_ohlcv(days, daily_drift=0.0008, daily_vol=0.008, seed=seed)
+
+
+def make_healthy_uptrend(seed: int = 7) -> pd.DataFrame:
+    """Uptrend with a constructive finish that passes every momentum gate:
+    gentle alternating up/down closes (RSI stays in band) + volume pickup."""
+    df = make_ohlcv(400, daily_drift=0.0013, daily_vol=0.009, seed=seed)
+    anchor = df["close"].iloc[-13]
+    pattern = np.array([1.004, 0.999, 1.005, 0.998, 1.004, 1.000,
+                        1.005, 0.999, 1.004, 1.001, 1.005, 1.002])
+    df.iloc[-12:, df.columns.get_loc("close")] = anchor * np.cumprod(pattern)
+    df["high"] = df[["high", "close"]].max(axis=1)
+    df["low"] = df[["low", "close"]].min(axis=1)
+    df.iloc[-10:, df.columns.get_loc("volume")] *= 1.7
+    return df
+
+
+@pytest.fixture
+def cfg():
+    return load_config()
+
+
+@pytest.fixture
+def uptrend():
+    return make_uptrend()
+
+
+@pytest.fixture
+def downtrend():
+    return make_downtrend()
+
+
+@pytest.fixture
+def benchmark():
+    return make_ohlcv(days=400, daily_drift=0.0005, daily_vol=0.008, seed=1)

@@ -1,0 +1,280 @@
+# Quantitative Trading Platform Configuration
+# All selection logic is driven by these deterministic thresholds.
+
+# --- Data providers (feature flags) -----------------------------------------
+# Enabling a provider adds its capabilities to the platform; strategies and
+# features that need missing capabilities disable themselves automatically.
+# Only yfinance is implemented today; the others are declared interfaces —
+# flipping their flag surfaces them as "implementation pending" until a
+# provider class is registered (no strategy code changes needed).
+providers:
+  primary: yfinance             # provider used for prices/fundamentals
+  yfinance:      {enabled: true}
+  nse:           {enabled: false}   # adds: delivery_data, official breadth
+  zerodha_kite:  {enabled: false, api_key: "", access_token: ""}
+  upstox:        {enabled: false, api_key: ""}
+  fyers:         {enabled: false, api_key: ""}
+  alphavantage:  {enabled: false, api_key: ""}
+  twelvedata:    {enabled: false, api_key: ""}
+  polygon:       {enabled: false, api_key: ""}
+  tradingview:   {enabled: false}
+
+# --- Strategy framework ------------------------------------------------------
+# Institutional review: strategies without their own backtest evidence ship
+# DISABLED. Enable each only after running its walk-forward validation.
+strategies:
+  max_picks_per_strategy: 2
+  momentum:        {enabled: true}    # calibrated (see `calibrate`)
+  value:           {enabled: true}    # bear-regime coverage; thin fundamentals
+  intraday:        {enabled: true}    # has its own backtester
+  swing:           {enabled: false}   # UNVALIDATED — no backtest evidence yet
+  breakout:        {enabled: false}   # UNVALIDATED — no backtest evidence yet
+  mean_reversion:  {enabled: false}   # UNVALIDATED — no backtest evidence yet
+  trend_following: {enabled: false}   # UNVALIDATED — no backtest evidence yet
+
+# --- Experimental engines (evidence-gated; default OFF) ----------------------
+experimental:
+  strategy_orchestration: false  # gates: orchestrator, fusion, decision engine
+  earnings_analysis: false       # gates: concall/annual-report LLM summarization
+
+# --- Recommendation Analyzer (premium module) --------------------------------
+# Evaluates externally-recommended stocks with the same deterministic
+# standards regardless of source. The service name is metadata only.
+reco_analyzer:
+  store_file: "recommendations.json"
+  flags:
+    import_csv: true
+    import_excel: true
+    import_json: true
+    import_api: false            # future
+    import_google_sheets: true
+    import_clipboard: true       # paste CSV/JSON in the UI
+    alias_database: true         # built-in + learned company aliases
+    fuzzy_matching: true         # fuzzy company-name -> ticker resolution
+    auto_enrichment: true        # fill sector/price/mcap from market data
+    system_generated_levels: true  # suggest entry/target/stop when missing
+    import_preview: true         # dry-run preview before committing
+    learning: true               # remember mappings/resolutions across imports
+    tracking_performance: true
+    tracking_history: true
+    tracking_backtest: true      # attach calibration evidence
+    analysis_market_regime: true
+    analysis_sector_strength: true
+    analysis_beta: true
+    analysis_atr: true
+    # These auto-enable only when a provider supplies the capability:
+    analysis_options_chain: true
+    analysis_delivery_data: true
+    analysis_fii_dii: true
+    analysis_market_breadth: true
+    analysis_quarterly_results: true   # yoy quarterly revenue/profit block
+  weights:                       # component weights for the overall score
+    technical: 0.18
+    momentum: 0.14
+    volume: 0.08
+    relative_strength: 0.10
+    fundamentals: 0.14
+    volatility: 0.08
+    risk: 0.10
+    sector: 0.08
+    market_compatibility: 0.10
+  buy_zone_atr: 0.75             # buy zone = suggested entry +/- this * ATR
+  extension_pct: 10.0            # above entry by this % = late/extended
+  min_score_buy: 70
+  min_score_strong_buy: 80
+  shortlist_size: 5
+  max_age_days:                  # recommendation shelf life by type
+    intraday: 5
+    swing: 30
+    buy: 90
+    accumulate: 120
+    hold: 365                   # "hold" still deserves an annual review
+    long term: 365
+
+# --- Trade Quality Score (see TQS_DESIGN.md) ----------------------------------
+tqs:
+  enabled: true
+  engine: "uncalibrated"        # "uncalibrated" (Epic A) | "calibrated" (Epic B,
+                                # auto-honest: refuses below evidence thresholds)
+  features_file: "tqs_features.yaml"
+  min_outcomes_per_strategy: 300
+  min_outcomes_pooled: 100
+  bin_min: 30                   # calibration-table minimum per bin
+  shrinkage_n0: 300             # IC-weight shrinkage half-trust sample size
+  embargo_days: 60              # holdout embargo for walk-forward fits
+
+# --- Shared risk engine ------------------------------------------------------
+risk_engine:
+  capital: 1000000              # portfolio capital, Rs
+  risk_per_position_pct: 1.0    # % of capital risked per position
+  max_position_pct: 20.0        # cap on single-position value
+  max_total_positions: 6        # across all strategies
+  max_per_sector: 2             # sector concentration cap
+  correlation_threshold: 0.8    # flag pairs above this 63d return correlation
+  correlation_window: 63
+  circuit_breaker:              # play smaller after losing streaks
+    enabled: true
+    lookback_closed_picks: 10   # evaluate the last N closed picks
+    drawdown_pct: 10.0          # cumulative loss across them triggers it
+    consecutive_losses: 4       # ...or this many losers in a row
+    risk_multiplier: 0.5        # risk per position is scaled by this while active
+
+# --- Market regime engine (7-class) ------------------------------------------
+regime_engine:
+  strong_bull_ext_pct: 6.0      # close this far above 200 EMA
+  strong_bull_ret63_pct: 10.0
+  sideways_ret63_pct: 4.0       # |63d return| under this = sideways
+  correction_dd_pct: 5.0        # drawdown from 63d high in an uptrend
+  high_vol_ann_pct: 22.0        # 21d annualized benchmark vol thresholds
+  low_vol_ann_pct: 10.0
+
+universe:
+  index_name: "NIFTY 500"
+  benchmark: "^NSEI"            # Nifty 50 on Yahoo Finance
+  min_price: 100.0              # exclude stocks below Rs 100
+  min_adtv_crore: 20.0          # min 20-day avg daily traded value, Rs crore
+  max_circuit_days: 3           # max days with >=9.5% absolute move in last 120d
+  refresh_constituents: true    # try NSE archive; falls back to bundled snapshot
+
+data:
+  lookback_days: 400            # calendar days of history to download
+  cache_dir: ".cache"
+  cache_ttl_hours: 12
+
+trend:
+  ema_fast: 20
+  ema_mid: 50
+  ema_slow: 200
+  require_ema_alignment: true   # 20 > 50 > 200 and price above all three
+  swing_lookback: 60            # window for higher-high / higher-low check
+
+momentum:
+  rsi_period: 14
+  rsi_min: 55
+  rsi_max: 70
+  rsi_hard_max: 75              # reject above this (excessively overbought)
+  adx_period: 14
+  adx_min: 25
+  roc_period: 20
+  rs_periods: [21, 63]          # relative strength vs benchmark, trading days
+  macd: {fast: 12, slow: 26, signal: 9}
+
+volume:
+  rel_volume_min: 1.2           # 5d avg vs 50d avg volume; 1.5 scores full marks
+  rel_volume_full: 1.5
+  obv_slope_days: 20            # OBV must be rising over this window
+
+volatility:
+  beta_max: 1.2                 # hard reject above
+  beta_preferred: 0.9           # full marks at or below
+  atr_period: 14
+  atr_pct_max: 4.0              # reject if ATR% of price above this
+
+risk:
+  max_ext_above_ema50_pct: 20.0 # reject if extended >20% above 50 EMA
+  parabolic_20d_return_pct: 40.0
+  gap_exhaustion_pct: 5.0       # recent large gap-up treated as exhausted
+  distribution_days_max: 4      # in last 25 sessions
+  min_rr_ratio: 1.5             # reject picks with reward/risk below this
+
+patterns:
+  base_lookback: 30             # consolidation base window
+  tight_base_range_pct: 12.0    # high-low range of base considered "tight"
+  breakout_proximity_pct: 5.0   # within this of 52w high = breakout zone
+  vcp_contraction_ratio: 0.75   # recent ATR vs earlier ATR must be below this
+
+fundamentals:
+  roe_min: 0.15
+  debt_to_equity_max: 0.5       # yfinance reports as % -> 50
+  require_positive_ocf: true
+  eps_growth_min: 0.0
+  revenue_growth_min: 0.0
+  missing_field_score: 50       # neutral score when a field is unavailable
+
+scoring:
+  weights:
+    trend: 0.25
+    momentum: 0.20
+    volume: 0.15
+    relative_strength: 0.15
+    fundamentals: 0.15
+    risk: 0.10
+  top_n: 2
+
+targets:
+  min_upside_pct: 5.0
+  max_upside_pct: 10.0
+  holding_days_min: 20
+  holding_days_max: 30
+  stop_atr_multiple: 2.0
+
+regime:
+  enabled: true                 # gate momentum entries on market health
+  breadth_downgrade_pct: 40     # % of universe above 200 EMA below which the
+                                # regime is downgraded one notch (bull->caution->bear)
+  breadth_min_universe: 100     # breadth may only influence regime when at
+                                # least this many symbols were scanned (a
+                                # partial scan is a sample, not the market)
+  caution_confidence_haircut: 0.85  # confidence multiplier in caution regime
+
+calibration:
+  file: "calibration.json"      # written by `screener calibrate`
+  min_sample: 30                # bands with fewer trades fall back to overall
+  sample_every_days: 5          # signal sampling cadence in simulation
+
+value:                          # complementary mode used when regime is bear
+  min_drawdown_pct: 20          # must be at least this far below 52w high
+  max_drawdown_pct: 60          # deeper = distressed, skip
+  rsi_min: 35                   # stabilization band
+  rsi_max: 60
+  pe_max: 35                    # hard cap when PE is known
+  stop_pct: 8.0
+  min_upside_pct: 8.0
+  max_upside_pct: 15.0
+  min_rr_ratio: 1.2
+  holding_days_min: 45
+  holding_days_max: 90
+  weights:
+    quality: 0.40
+    cheapness: 0.25
+    stabilization: 0.20
+    risk: 0.15
+
+sector:
+  rs_period: 63                 # sessions for sector relative strength
+  blend: 0.25                   # weight of sector RS inside the RS component
+
+ui:
+  port: 8765
+  positions_file: "positions.yaml"
+  monitor_interval_minutes: 30   # background re-check cadence while UI runs
+  daily_scan_time: "16:15"       # weekday auto-scan after market close ("" = off)
+  notifications: true            # macOS desktop notifications on verdict changes
+
+daytrade:
+  capital: 500000            # trading capital in Rs (sizing base)
+  risk_per_trade_pct: 1.0    # % of capital risked per trade
+  max_position_pct: 25.0     # no single position above this % of capital
+  max_setups: 3              # bracket orders suggested per day
+  target_min_pct: 2.0        # target band
+  target_max_pct: 5.0
+  stop_atr_mult: 1.0         # stop distance in ATRs below entry
+  max_risk_pct: 2.5          # skip setups needing a wider stop than this
+  min_rr_ratio: 1.5
+  max_hold_days: 3           # time exit if neither stop nor target hits
+  min_adtv_crore: 50         # tighter liquidity floor for short holds
+  trigger_buffer_bps: 10     # breakout trigger this far above signal-day high
+  rsi2_threshold: 10         # Connors RSI(2) oversold trigger
+  min_adx: 20                # trend strength floor for breakout setups
+
+backtest:
+  rebalance_every_days: 5       # re-scan weekly
+  positions: 2
+  target_pct: 8.0
+  stop_pct: 4.0
+  max_holding_days: 30
+  cost_bps: 30                  # round-trip transaction cost, basis points
+  stcg_tax_pct: 20.0            # short-term capital gains tax (India)
+  exit_mode: "fixed"            # "fixed" (stop/target/time) or "trail"
+  trail_atr_mult: 2.5           # trailing-stop distance (exit_mode: trail)
+  pyramid: false                # add 0.5x at +1R with stop to breakeven (trail mode)

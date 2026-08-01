@@ -1,0 +1,179 @@
+"""Indicator engine — hand-rolled, dependency-light, fully deterministic.
+
+All functions take pandas Series/DataFrames and return Series aligned to
+the input index. Wilder-style smoothing is used for RSI/ATR/ADX to match
+standard charting platform values.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+
+# --------------------------------------------------------------------------
+# Moving averages / trend
+# --------------------------------------------------------------------------
+
+def ema(series: pd.Series, period: int) -> pd.Series:
+    return series.ewm(span=period, adjust=False).mean()
+
+
+def sma(series: pd.Series, period: int) -> pd.Series:
+    return series.rolling(period).mean()
+
+
+# --------------------------------------------------------------------------
+# Momentum
+# --------------------------------------------------------------------------
+
+def rsi(close: pd.Series, period: int = 14) -> pd.Series:
+    delta = close.diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+    avg_gain = gain.ewm(alpha=1 / period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / period, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    out = 100 - 100 / (1 + rs)
+    return out.fillna(100.0).where(avg_loss.ne(0) | avg_gain.ne(0), 50.0)
+
+
+def macd(close: pd.Series, fast: int = 12, slow: int = 26,
+         signal: int = 9) -> pd.DataFrame:
+    line = ema(close, fast) - ema(close, slow)
+    sig = line.ewm(span=signal, adjust=False).mean()
+    return pd.DataFrame({"macd": line, "signal": sig, "hist": line - sig})
+
+
+def roc(close: pd.Series, period: int = 20) -> pd.Series:
+    return close.pct_change(period) * 100
+
+
+def true_range(df: pd.DataFrame) -> pd.Series:
+    prev_close = df["close"].shift()
+    return pd.concat([
+        df["high"] - df["low"],
+        (df["high"] - prev_close).abs(),
+        (df["low"] - prev_close).abs(),
+    ], axis=1).max(axis=1)
+
+
+def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    return true_range(df).ewm(alpha=1 / period, adjust=False).mean()
+
+
+def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    up = df["high"].diff()
+    down = -df["low"].diff()
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=df.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=df.index)
+    atr_s = true_range(df).ewm(alpha=1 / period, adjust=False).mean()
+    plus_di = 100 * plus_dm.ewm(alpha=1 / period, adjust=False).mean() / atr_s
+    minus_di = 100 * minus_dm.ewm(alpha=1 / period, adjust=False).mean() / atr_s
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    return dx.ewm(alpha=1 / period, adjust=False).mean().fillna(0.0)
+
+
+# --------------------------------------------------------------------------
+# Volume
+# --------------------------------------------------------------------------
+
+def obv(df: pd.DataFrame) -> pd.Series:
+    direction = np.sign(df["close"].diff()).fillna(0.0)
+    return (direction * df["volume"]).cumsum()
+
+
+def relative_volume(df: pd.DataFrame, short: int = 5, long: int = 50) -> float:
+    v = df["volume"]
+    long_avg = v.tail(long).mean()
+    if not long_avg:
+        return 0.0
+    return float(v.tail(short).mean() / long_avg)
+
+
+# --------------------------------------------------------------------------
+# Volatility / statistics
+# --------------------------------------------------------------------------
+
+def beta(close: pd.Series, benchmark_close: pd.Series, window: int = 252) -> float:
+    r_s = close.pct_change().dropna()
+    r_b = benchmark_close.pct_change().dropna()
+    joined = pd.concat([r_s, r_b], axis=1, join="inner").tail(window).dropna()
+    if len(joined) < 60:
+        return float("nan")
+    cov = joined.cov()
+    var_b = cov.iloc[1, 1]
+    return float(cov.iloc[0, 1] / var_b) if var_b else float("nan")
+
+
+def annualized_volatility(close: pd.Series, window: int = 63) -> float:
+    r = close.pct_change().tail(window)
+    return float(r.std(ddof=1) * np.sqrt(252) * 100)
+
+
+def max_drawdown(close: pd.Series) -> float:
+    """Max drawdown over the series, as a negative percentage."""
+    running_max = close.cummax()
+    dd = close / running_max - 1
+    return float(dd.min() * 100)
+
+
+# --------------------------------------------------------------------------
+# Relative strength vs benchmark
+# --------------------------------------------------------------------------
+
+def relative_strength(close: pd.Series, benchmark_close: pd.Series,
+                      period: int) -> float:
+    """Stock return minus benchmark return over `period` sessions (pct pts)."""
+    joined = pd.concat([close, benchmark_close], axis=1, join="inner").dropna()
+    if len(joined) <= period:
+        return float("nan")
+    s0, s1 = joined.iloc[-period - 1, 0], joined.iloc[-1, 0]
+    b0, b1 = joined.iloc[-period - 1, 1], joined.iloc[-1, 1]
+    return float(((s1 / s0) - (b1 / b0)) * 100)
+
+
+# --------------------------------------------------------------------------
+# Composite snapshot
+# --------------------------------------------------------------------------
+
+def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame,
+                     cfg) -> dict:
+    """Compute every indicator the screener needs, as scalar 'latest' values.
+
+    Deterministic: same inputs -> same outputs.
+    """
+    close = df["close"]
+    m = macd(close, cfg.momentum.macd.fast, cfg.momentum.macd.slow,
+             cfg.momentum.macd.signal)
+    atr_s = atr(df, cfg.volatility.atr_period)
+    obv_s = obv(df)
+    slope_days = cfg.volume.obv_slope_days
+
+    snap = {
+        "close": float(close.iloc[-1]),
+        "ema20": float(ema(close, cfg.trend.ema_fast).iloc[-1]),
+        "ema50": float(ema(close, cfg.trend.ema_mid).iloc[-1]),
+        "ema200": float(ema(close, cfg.trend.ema_slow).iloc[-1]),
+        "rsi": float(rsi(close, cfg.momentum.rsi_period).iloc[-1]),
+        "adx": float(adx(df, cfg.momentum.adx_period).iloc[-1]),
+        "roc": float(roc(close, cfg.momentum.roc_period).iloc[-1]),
+        "macd": float(m["macd"].iloc[-1]),
+        "macd_signal": float(m["signal"].iloc[-1]),
+        "macd_hist": float(m["hist"].iloc[-1]),
+        "macd_bullish": bool(m["macd"].iloc[-1] > m["signal"].iloc[-1]),
+        "atr": float(atr_s.iloc[-1]),
+        "atr_pct": float(atr_s.iloc[-1] / close.iloc[-1] * 100),
+        "rel_volume": relative_volume(df),
+        "obv_rising": bool(obv_s.iloc[-1] > obv_s.iloc[-slope_days - 1])
+                      if len(obv_s) > slope_days else False,
+        "beta": beta(close, benchmark["close"]),
+        "volatility_ann": annualized_volatility(close),
+        "high_52w": float(close.tail(252).max()),
+        "low_52w": float(close.tail(252).min()),
+        "adtv_crore": float((close * df["volume"]).tail(20).mean() / 1e7),
+    }
+    for p in list(cfg.momentum.rs_periods):
+        snap[f"rs_{p}d"] = relative_strength(close, benchmark["close"], p)
+    snap["ext_above_ema50_pct"] = (snap["close"] / snap["ema50"] - 1) * 100
+    snap["dist_to_52w_high_pct"] = (snap["high_52w"] / snap["close"] - 1) * 100
+    return snap

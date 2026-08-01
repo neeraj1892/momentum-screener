@@ -1,0 +1,12 @@
+# Copy to positions.yaml and keep it updated with what you actually hold.
+# stop_loss and target are optional — defaults are entry -4% / +8%
+# (backtest.stop_pct / target_pct in config.yaml).
+positions:
+  - symbol: RELIANCE
+    entry_price: 2905.50
+    entry_date: 2026-07-15
+    stop_loss: 2790.00     # optional
+    target: 3140.00        # optional
+  - symbol: TVSMOTOR
+    entry_price: 2410.00
+    entry_date: 2026-07-22

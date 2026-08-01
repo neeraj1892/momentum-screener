@@ -1,0 +1,12 @@
+.venv/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+picks.json
+backtest.json
+.state/
+recommendations.json
+calibration.json
+config.user.yaml
+earnings.csv
