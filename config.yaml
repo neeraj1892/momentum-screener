@@ -69,15 +69,16 @@ reco_analyzer:
     analysis_market_breadth: true
     analysis_quarterly_results: true   # yoy quarterly revenue/profit block
   weights:                       # component weights for the overall score
-    technical: 0.18
-    momentum: 0.14
-    volume: 0.08
-    relative_strength: 0.10
-    fundamentals: 0.14
-    volatility: 0.08
-    risk: 0.10
-    sector: 0.08
-    market_compatibility: 0.10
+    technical: 0.16
+    momentum: 0.13
+    volume: 0.07
+    relative_strength: 0.09
+    fundamentals: 0.13
+    volatility: 0.07
+    risk: 0.09
+    sector: 0.07
+    market_compatibility: 0.09
+    earnings: 0.10                # yoy quarterly revenue/profit trend (new)
   buy_zone_atr: 0.75             # buy zone = suggested entry +/- this * ATR
   extension_pct: 10.0            # above entry by this % = late/extended
   min_score_buy: 70

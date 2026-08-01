@@ -50,7 +50,6 @@ _COMPAT = {
 }
 
 HEALTH_ORDER = [
-    "Hit stop loss",
     "Already achieved target",
     "Expired",
     "Too extended",
@@ -252,6 +251,13 @@ class RecommendationAnalyzer:
         elif ctx.regime["vol_regime"] == "Low Volatility" and style == "momentum":
             compat = _clamp(compat + 5)
 
+        qr = None
+        if dims["analysis_quarterly_results"]["enabled"]:
+            qr = _quarterly_language(
+                self.stack.primary.get_quarterly_financials(rec.symbol)
+            )
+        e_score = _earnings_trend_score(qr)
+
         w = {k: float(v) for k, v in ra.weights.as_dict().items()}
         components = {
             "technical": round(t_score, 1),
@@ -263,6 +269,7 @@ class RecommendationAnalyzer:
             "risk": round(r_score, 1),
             "sector": round(s_score, 1),
             "market_compatibility": round(compat, 1),
+            "earnings": round(e_score, 1),
         }
         overall = sum(components[k] * w[k] for k in components)
         contributions = {k: round(components[k] * w[k], 2) for k in components}
@@ -320,7 +327,7 @@ class RecommendationAnalyzer:
 
         # --- verdict ---------------------------------------------------------
         verdict = self._verdict(
-            rec, overall, compat, health, in_zone, current, zone_hi, vetoes, rr
+            rec, overall, compat, health, in_zone, current, zone_hi, vetoes
         )
 
         # --- historical evidence ----------------------------------------------
@@ -329,9 +336,8 @@ class RecommendationAnalyzer:
         evidence = holder["evidence"]
 
         confidence = round(
-            (sum(1 for v in components.values() if v >= 60) / len(components)) * 40
-            + overall / 100 * 40
-            + min(rr / 3, 1.0) * 20,
+            (sum(1 for v in components.values() if v >= 60) / len(components)) * 50
+            + overall / 100 * 50,
             1,
         )
 
@@ -368,6 +374,11 @@ class RecommendationAnalyzer:
                     f"{ctx.regime['trend_regime']} / {ctx.regime['vol_regime']} "
                     f"-> {compat:.0f}/100"
                 ],
+                "earnings": (
+                    [qr["summary"]]
+                    if qr
+                    else ["quarterly data unavailable — neutral 50"]
+                ),
             },
             "entry_validation": {
                 "current_price": round(current, 2),
@@ -392,7 +403,6 @@ class RecommendationAnalyzer:
                     and overall >= float(ra.min_score_buy)
                     and compat >= 50
                     and not target_hit
-                    and rr >= 1.2
                 ),
             },
             "timeline": {
@@ -428,12 +438,8 @@ class RecommendationAnalyzer:
             "historical_evidence": evidence,
             "regime_at_analysis": ctx.regime["trend_regime"],
         }
-        if dims["analysis_quarterly_results"]["enabled"]:
-            qr = _quarterly_language(
-                self.stack.primary.get_quarterly_financials(rec.symbol)
-            )
-            if qr:
-                result["quarterly_results"] = qr
+        if qr:
+            result["quarterly_results"] = qr
         lp = result["level_performance"] or {}
         repo.record_snapshot(
             rec.id,
@@ -452,7 +458,7 @@ class RecommendationAnalyzer:
         return result
 
     def _verdict(
-        self, rec, overall, compat, health, in_zone, current, zone_hi, vetoes, rr
+        self, rec, overall, compat, health, in_zone, current, zone_hi, vetoes
     ) -> str:
         ra = self.cfg.reco_analyzer
         if health == "Expired":
@@ -463,12 +469,7 @@ class RecommendationAnalyzer:
             return "Wait for Pullback" if overall >= 60 else "Too Late"
         if vetoes or overall < 45 or health == "Deteriorated":
             return "Avoid"
-        if (
-            overall >= float(ra.min_score_strong_buy)
-            and in_zone
-            and compat >= 60
-            and rr >= 1.5
-        ):
+        if overall >= float(ra.min_score_strong_buy) and in_zone and compat >= 60:
             return "Strong Buy"
         if overall >= float(ra.min_score_buy) and (in_zone or current < zone_hi):
             return "Buy"
@@ -608,6 +609,24 @@ def _quarterly_language(qf: dict | None) -> dict | None:
         "revenue_yoy_pct": rev_yoy[0] if rev_yoy else None,
         "profit_yoy_pct": profit_yoy[0] if profit_yoy else None,
     }
+
+
+def _earnings_trend_score(qr: dict | None) -> float:
+    """0-100 from YoY quarterly revenue/profit trend. Neutral 50 when the
+    flag is off, the provider lacks the capability, or data is thin —
+    same fallback pattern as the fundamentals/sector components."""
+    if not qr:
+        return 50.0
+    pcts = [
+        p
+        for p in (qr.get("revenue_yoy_pct"), qr.get("profit_yoy_pct"))
+        if p is not None
+    ]
+    if not pcts:
+        return 50.0
+    return _clamp(
+        50 + (sum(pcts) / len(pcts)) * 2
+    )  # +/-25% yoy -> +/-50 pts from neutral
 
 
 def _level_comparison(levels: dict | None) -> list[dict] | None:
