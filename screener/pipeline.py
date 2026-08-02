@@ -234,16 +234,43 @@ def run_scan(
         all_strategies = build_strategies(cfg)
         modes = [m for m in ("momentum", "value") if all_strategies.get(m) is not None]
 
-        candidates_by_mode: dict[str, list[dict]] = {m: [] for m in modes}
+        # Compute standardized features for every symbol first (needed both
+        # for strategy evaluation below and, here, to build the reference
+        # distribution for IBD-style RS percentile ranking).
+        features_by_symbol: dict[str, dict] = {}
         for sym, df in histories.items():
             name, industry = meta[sym]
             try:
                 features = engine.compute_symbol(sym, df, ctx, industry=industry)
                 features["name"] = name
+                features_by_symbol[sym] = features
             except Exception as exc:
                 log.warning("Failed to analyze %s: %s", sym, exc)
                 result.errors.append({"symbol": sym, "error": repr(exc)})
-                continue
+
+        # Percentile-rank RS against the scanned universe (self-calibrating
+        # to whatever the market is doing this run) rather than the fixed
+        # clamp curve — but only when the universe is large enough for a
+        # percentile to be meaningful; smaller ad-hoc scans fall back to
+        # the fixed curve automatically (ctx.universe_rs_values stays None).
+        min_universe = (
+            int(cfg.scoring.get("min_universe_for_percentile_rank", 30))
+            if cfg.get("scoring")
+            else 30
+        )
+        if len(features_by_symbol) >= min_universe:
+            rs_periods = list(cfg.momentum.rs_periods)
+            universe_rs_values: dict[int, list[float]] = {p: [] for p in rs_periods}
+            for feats in features_by_symbol.values():
+                snap = feats["snapshot"]
+                for p in rs_periods:
+                    rs = snap.get(f"rs_{p}d")
+                    if rs is not None and rs == rs:
+                        universe_rs_values[p].append(rs)
+            ctx.universe_rs_values = universe_rs_values
+
+        candidates_by_mode: dict[str, list[dict]] = {m: [] for m in modes}
+        for sym, features in features_by_symbol.items():
             for m in modes:
                 try:
                     res = all_strategies[m].evaluate(features, ctx=ctx)

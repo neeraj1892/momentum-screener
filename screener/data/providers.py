@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass, field
 
 from ..config import Config
+from .nse_provider import NSEProvider
 from .provider import MarketDataProvider
 from .yfinance_provider import YFinanceProvider
 
@@ -30,8 +31,14 @@ PROVIDER_REGISTRY: dict[str, tuple[frozenset, object]] = {
         ),
     ),
     "nse": (
-        frozenset({"eod_prices", "delivery_data", "market_breadth_official"}),
-        None,
+        # Only delivery_data/fii_dii_flows are implemented (via nselib).
+        # eod_prices/market_breadth_official are NOT implemented — dropped
+        # from the declared set so it doesn't claim capabilities it lacks.
+        frozenset({"delivery_data", "fii_dii_flows"}),
+        lambda cfg, pcfg: NSEProvider(
+            cache_dir=cfg.data.cache_dir,
+            cache_ttl_hours=float(cfg.data.cache_ttl_hours),
+        ),
     ),
     "zerodha_kite": (
         frozenset(
@@ -77,6 +84,18 @@ class ProviderStack:
             "capabilities": sorted(self.capabilities),
             "implementation_pending": self.pending,
         }
+
+    def provider_for(self, capability: str) -> MarketDataProvider | None:
+        """Return whichever active provider (primary or secondary) supplies
+        `capability`. Callers should route through this instead of assuming
+        `self.primary` has it — the primary provider (yfinance) doesn't
+        supply everything (e.g. delivery_data, fii_dii_flows)."""
+        if capability in self.primary.capabilities:
+            return self.primary
+        for provider in self.providers.values():
+            if capability in provider.capabilities:
+                return provider
+        return None
 
 
 def build_provider_stack(

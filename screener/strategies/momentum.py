@@ -78,6 +78,7 @@ class MomentumStrategy(Strategy):
         fund = features.get("fundamentals_raw", {})
         from ..scoring.scorer import composite_score
 
+        delivery = features.get("delivery_pct")
         score = composite_score(
             df,
             snap,
@@ -85,6 +86,8 @@ class MomentumStrategy(Strategy):
             features.get("industry", ""),
             cfg,
             features.get("sector_strength"),
+            getattr(ctx, "universe_rs_values", None),
+            delivery["pct"] if delivery else None,
         )
 
         # 5. Trade Plan

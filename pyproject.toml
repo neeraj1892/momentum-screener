@@ -15,6 +15,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "openpyxl>=3.1",
+    "financedatabase>=2.4.0",
+    "nselib>=2.5.1",
 ]
 
 [dependency-groups]

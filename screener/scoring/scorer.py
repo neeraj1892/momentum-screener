@@ -65,7 +65,12 @@ def momentum_score(snapshot: dict, cfg) -> tuple[float, list[str]]:
     return sum(parts) / len(parts), reasons
 
 
-def volume_score(df: pd.DataFrame, snapshot: dict, cfg) -> tuple[float, list[str]]:
+def volume_score(
+    df: pd.DataFrame,
+    snapshot: dict,
+    cfg,
+    delivery_pct: float | None = None,
+) -> tuple[float, list[str]]:
     v = cfg.volume
     reasons = []
     parts: list[float] = []
@@ -130,11 +135,43 @@ def volume_score(df: pd.DataFrame, snapshot: dict, cfg) -> tuple[float, list[str
             f"recent volume has traded at higher prices, a sign of possible distribution"
         )
 
+    # Delivery %: NSE-specific volume-quality signal, distinct from the
+    # relative-volume/OBV/VWAP checks above — high delivery means shares are
+    # actually being taken home (genuine investment demand), not just
+    # churned intraday. Only scored when a provider supplies it (optional
+    # capability); absent for the common case, so this is a no-op then.
+    # Thresholds are directional, not backtested: >60% = strong conviction,
+    # <30% = mostly speculative churn, in between = neutral.
+    if delivery_pct is not None:
+        if delivery_pct >= 60:
+            parts.append(90)
+            reasons.append(f"delivery {delivery_pct:.0f}% — genuine investment buying")
+        elif delivery_pct < 30:
+            parts.append(35)
+            reasons.append(
+                f"delivery {delivery_pct:.0f}% — mostly speculative/intraday churn"
+            )
+        else:
+            parts.append(65)
+
     return sum(parts) / len(parts), reasons
 
 
+def _percentile_rank(value: float, universe: list[float]) -> float:
+    """% of the universe at or below `value` (scipy's "weak" percentileofscore),
+    scaled 0-100 — IBD RS Rating style: self-calibrating to whatever the whole
+    scanned universe is doing this run, instead of a fixed absolute curve."""
+    n = len(universe)
+    if n == 0:
+        return 50.0
+    return sum(1 for v in universe if v <= value) / n * 100
+
+
 def relative_strength_score(
-    snapshot: dict, cfg, sector_rs_pct: float | None = None
+    snapshot: dict,
+    cfg,
+    sector_rs_pct: float | None = None,
+    universe_rs_values: dict[int, list[float]] | None = None,
 ) -> tuple[float, list[str]]:
     reasons = []
     parts: list[float] = []
@@ -143,7 +180,15 @@ def relative_strength_score(
         if rs is None or rs != rs:
             parts.append(50)
             continue
-        if rs > 0:
+        period_universe = universe_rs_values.get(p) if universe_rs_values else None
+        if period_universe:
+            pct = _percentile_rank(rs, period_universe)
+            parts.append(pct)
+            reasons.append(
+                f"RS percentile {pct:.0f}/100 over {p} sessions "
+                f"(vs {len(period_universe)} scanned symbols)"
+            )
+        elif rs > 0:
             parts.append(_clamp(60 + rs * 4))
             reasons.append(f"outperforming Nifty by {rs:.1f}% over {p} sessions")
         else:
@@ -172,12 +217,16 @@ def composite_score(
     industry: str,
     cfg,
     sector_rs_pct: float | None = None,
+    universe_rs_values: dict[int, list[float]] | None = None,
+    delivery_pct: float | None = None,
 ) -> dict:
     """Full weighted score with per-component breakdown and reasons."""
     t_score, t_reasons = trend_score(df, snapshot, cfg)
     m_score, m_reasons = momentum_score(snapshot, cfg)
-    v_score, v_reasons = volume_score(df, snapshot, cfg)
-    rs_score, rs_reasons = relative_strength_score(snapshot, cfg, sector_rs_pct)
+    v_score, v_reasons = volume_score(df, snapshot, cfg, delivery_pct)
+    rs_score, rs_reasons = relative_strength_score(
+        snapshot, cfg, sector_rs_pct, universe_rs_values
+    )
     f_score, f_pos, f_neg = fundamental_score(fund, industry, cfg)
     r_score, r_reasons = risk_quality_score(df, snapshot, cfg)
 

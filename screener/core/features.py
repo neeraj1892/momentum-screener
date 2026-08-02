@@ -81,6 +81,12 @@ class FeatureContext:
     breadth_pct: float | None = None
     sector_rs: dict = field(default_factory=dict)
     regime: dict = field(default_factory=dict)
+    fii_dii_flows: dict | None = None
+    # period -> every scanned symbol's raw rs_{p}d this run, for IBD-style RS
+    # percentile ranking. None means "no universe context" (small ad-hoc
+    # scans, orchestrated/experimental path) — composite_score then falls
+    # back to the fixed clamp curve.
+    universe_rs_values: dict[int, list[float]] | None = None
 
 
 class FeatureEngine:
@@ -111,21 +117,42 @@ class FeatureEngine:
             else {}
         )
         regime = MarketRegimeEngine(self.cfg).classify(benchmark, breadth)
+        fii_dii = None
+        if "fii_dii_flows" in self.available:
+            provider = self.stack.provider_for("fii_dii_flows")
+            fii_dii = provider.get_fii_dii_flows() if provider else None
         return FeatureContext(
-            benchmark=benchmark, breadth_pct=breadth, sector_rs=sector_rs, regime=regime
+            benchmark=benchmark,
+            breadth_pct=breadth,
+            sector_rs=sector_rs,
+            regime=regime,
+            fii_dii_flows=fii_dii,
         )
 
     # -- symbol-level --------------------------------------------------------
 
     def compute_symbol(
-        self, symbol: str, df: pd.DataFrame, ctx: FeatureContext, industry: str = ""
+        self,
+        symbol: str,
+        df: pd.DataFrame,
+        ctx: FeatureContext,
+        industry: str = "",
+        sector: str | None = None,
+        industry_group: str | None = None,
     ) -> dict:
-        """Standardized FeatureSet for one symbol. Deterministic."""
+        """Standardized FeatureSet for one symbol. Deterministic.
+
+        `sector`/`industry_group` are FinanceDatabase's optional 3-tier
+        classification (see data/universe.py) — additive data for future
+        consumers, not used in any scoring here.
+        """
         snap = compute_snapshot(df, ctx.benchmark, self.cfg)
         aligned, align_fails = ema_alignment(snap)
         features: dict = {
             "symbol": symbol,
             "industry": industry,
+            "sector": sector,
+            "industry_group": industry_group,
             "price_history": df,
             "snapshot": snap,
             "ema_alignment": {"aligned": aligned, "failures": align_fails},
@@ -179,4 +206,9 @@ class FeatureEngine:
             features["institutional_ownership"] = fund.get("institutional_holding")
         else:
             features["fundamentals_raw"] = {}
+        if "delivery_pct" in self.available:
+            provider = self.stack.provider_for("delivery_data")
+            features["delivery_pct"] = (
+                provider.get_delivery_data(symbol) if provider else None
+            )
         return features

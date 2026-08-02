@@ -155,8 +155,8 @@ def run_backtest(
             and len(positions) < int(bt.positions)
             and bool(regime_ok.get(today, True))
         ):
-            scores = []
             bench_slice = benchmark.loc[:today]
+            candidates = []
             for sym, df in histories.items():
                 if sym in positions:
                     continue
@@ -168,7 +168,34 @@ def run_backtest(
                     aligned, _ = ema_alignment(snap)
                     if not aligned or risk_vetoes(window, snap, cfg):
                         continue
-                    score = composite_score(window, snap, {}, "", cfg)
+                    candidates.append((sym, window, snap))
+                except Exception:
+                    continue
+
+            # IBD-style RS percentile ranking against this rebalance's own
+            # candidate batch (mirrors pipeline.py's live-scan gating) —
+            # falls back to the fixed clamp curve below the same threshold.
+            min_universe = (
+                int(cfg.scoring.get("min_universe_for_percentile_rank", 30))
+                if cfg.get("scoring")
+                else 30
+            )
+            universe_rs_values = None
+            if len(candidates) >= min_universe:
+                rs_periods = list(cfg.momentum.rs_periods)
+                universe_rs_values = {p: [] for p in rs_periods}
+                for _, _, snap in candidates:
+                    for p in rs_periods:
+                        rs = snap.get(f"rs_{p}d")
+                        if rs is not None and rs == rs:
+                            universe_rs_values[p].append(rs)
+
+            scores = []
+            for sym, window, snap in candidates:
+                try:
+                    score = composite_score(
+                        window, snap, {}, "", cfg, universe_rs_values=universe_rs_values
+                    )
                     scores.append((score["total"], sym))
                 except Exception:
                     continue

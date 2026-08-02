@@ -71,6 +71,24 @@ class MarketDataProvider(ABC):
         """
         return None
 
+    def get_delivery_data(self, symbol: str) -> dict | None:
+        """Latest delivery-percentage data for an NSE symbol, if available.
+
+        Optional capability (`delivery_data`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_fii_dii_flows(self) -> dict | None:
+        """Latest market-wide FII/DII net trading activity, if available.
+
+        Optional capability (`fii_dii_flows`); market-wide, not per-symbol.
+        Providers that don't implement this are unaffected — the default
+        returns None so callers must treat it as absent, not an error.
+        """
+        return None
+
 
 def normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize any provider frame to the canonical schema."""

@@ -135,6 +135,105 @@ def test_compute_symbol_skips_quarterly_call_when_flag_off():
     assert feats["fundamentals_raw"]["eps_growth"] == 0.02
 
 
+class DeliveryStub(MarketDataProvider):
+    """Secondary provider supplying only delivery_data — never primary."""
+
+    name = "delivery_stub"
+    capabilities = frozenset({"delivery_data"})
+
+    def get_ohlcv(self, s, l):
+        raise NotImplementedError
+
+    def get_benchmark_ohlcv(self, l):
+        raise NotImplementedError
+
+    def get_fundamentals(self, s):
+        raise NotImplementedError
+
+    def get_delivery_data(self, symbol):
+        return {"date": "2026-08-01", "pct": 62.5}
+
+
+def test_provider_for_routes_to_secondary_for_missing_capability(pcfg):
+    stub = StubProvider()
+    delivery = DeliveryStub()
+    stack = ProviderStack(
+        primary=stub,
+        providers={"stub": stub, "delivery_stub": delivery},
+        capabilities=stub.capabilities | delivery.capabilities,
+    )
+    assert stack.provider_for("delivery_data") is delivery
+    assert stack.provider_for("fundamentals_basic") is stub
+    assert stack.provider_for("options_chain") is None
+
+
+def test_compute_symbol_populates_delivery_pct_when_secondary_supplies_it(pcfg):
+    stub = StubProvider()
+    delivery = DeliveryStub()
+    stack = ProviderStack(
+        primary=stub,
+        providers={"stub": stub, "delivery_stub": delivery},
+        capabilities=stub.capabilities | delivery.capabilities,
+    )
+    engine = FeatureEngine(stack, pcfg)
+    ctx = FeatureContext(benchmark=stub.get_benchmark_ohlcv(0))
+    feats = engine.compute_symbol("RELIANCE", stub.data["RELIANCE"], ctx)
+    assert feats["delivery_pct"] == {"date": "2026-08-01", "pct": 62.5}
+
+
+def test_compute_symbol_omits_delivery_pct_when_capability_absent(pcfg):
+    stub = StubProvider()
+    stack = ProviderStack(primary=stub, capabilities=stub.capabilities)
+    engine = FeatureEngine(stack, pcfg)
+    ctx = FeatureContext(benchmark=stub.get_benchmark_ohlcv(0))
+    feats = engine.compute_symbol("RELIANCE", stub.data["RELIANCE"], ctx)
+    assert "delivery_pct" not in feats
+
+
+class FiiDiiStub(MarketDataProvider):
+    """Secondary provider supplying only fii_dii_flows (market-wide)."""
+
+    name = "fii_dii_stub"
+    capabilities = frozenset({"fii_dii_flows"})
+
+    def get_ohlcv(self, s, l):
+        raise NotImplementedError
+
+    def get_benchmark_ohlcv(self, l):
+        raise NotImplementedError
+
+    def get_fundamentals(self, s):
+        raise NotImplementedError
+
+    def get_fii_dii_flows(self):
+        return {"date": "2026-08-01", "fii": {"net": 100.0}, "dii": {"net": -50.0}}
+
+
+def test_build_context_populates_fii_dii_flows_when_secondary_supplies_it(pcfg):
+    stub = StubProvider()
+    flows = FiiDiiStub()
+    stack = ProviderStack(
+        primary=stub,
+        providers={"stub": stub, "fii_dii_stub": flows},
+        capabilities=stub.capabilities | flows.capabilities,
+    )
+    engine = FeatureEngine(stack, pcfg)
+    ctx = engine.build_context({"RELIANCE": stub.data["RELIANCE"]}, {"RELIANCE": "IT"})
+    assert ctx.fii_dii_flows == {
+        "date": "2026-08-01",
+        "fii": {"net": 100.0},
+        "dii": {"net": -50.0},
+    }
+
+
+def test_build_context_fii_dii_flows_none_when_capability_absent(pcfg):
+    stub = StubProvider()
+    stack = ProviderStack(primary=stub, capabilities=stub.capabilities)
+    engine = FeatureEngine(stack, pcfg)
+    ctx = engine.build_context({}, {})
+    assert ctx.fii_dii_flows is None
+
+
 # ---------------------------------------------------------- regime engine ---
 
 

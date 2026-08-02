@@ -21,11 +21,46 @@ SNAPSHOT_PATH = (
 )
 
 
+def _enrich_with_financedatabase(df: pd.DataFrame) -> None:
+    """Add `sector`/`industry_group` columns in place from FinanceDatabase's
+    3-tier equity taxonomy, keyed by the same `{symbol}.NS` convention used
+    for NSE symbols elsewhere (see yfinance_provider.py).
+
+    FinanceDatabase's Equities() load is a network fetch (bz2 CSV from
+    GitHub raw, not bundled with the pip package), so this is best-effort:
+    any failure (no network, package missing, symbol not covered) leaves
+    both columns as None/NaN and never blocks the scan.
+    """
+    try:
+        import financedatabase as fd
+
+        fd_equities = fd.Equities().select(country="India")
+    except Exception as exc:
+        log.warning(
+            "FinanceDatabase enrichment unavailable (%s); "
+            "sector/industry_group left blank",
+            exc,
+        )
+        return
+    ns_symbols = df["symbol"] + ".NS"
+    df["sector"] = ns_symbols.map(fd_equities["sector"]).values
+    df["industry_group"] = ns_symbols.map(fd_equities["industry_group"]).values
+
+
 def load_constituents(refresh: bool = True) -> pd.DataFrame:
-    """Return DataFrame[symbol, name, industry] of the Nifty 500.
+    """Return DataFrame[symbol, name, industry, sector, industry_group] of
+    the Nifty 500.
 
     Excludes non-EQ series and NSE 'dummy' placeholder entries. ETFs are
     not part of Nifty 500, so no separate ETF filter is needed here.
+
+    `sector`/`industry_group` are FinanceDatabase's richer 3-tier taxonomy,
+    added as optional enrichment columns alongside the existing flat
+    `industry` string (unchanged, still the field fundamentals/regime/
+    recoanalyzer consumers key off). Enrichment is attempted only when
+    refresh=True (live mode) — same as offline/test runs already skip the
+    live NSE fetch — and any failure leaves both columns null rather than
+    raising.
     """
     df = None
     if refresh:
@@ -48,7 +83,12 @@ def load_constituents(refresh: bool = True) -> pd.DataFrame:
     df = df[df["series"].str.strip() == "EQ"]
     df = df[~df["symbol"].str.upper().str.startswith("DUMMY")]
     df = df[df["isin_code"].str.startswith("INE", na=False)]
-    return df[["symbol", "name", "industry"]].reset_index(drop=True)
+    result = df[["symbol", "name", "industry"]].reset_index(drop=True)
+    result["sector"] = None
+    result["industry_group"] = None
+    if refresh:
+        _enrich_with_financedatabase(result)
+    return result
 
 
 HISTORY_DIR = SNAPSHOT_PATH.parent / "universe_history"

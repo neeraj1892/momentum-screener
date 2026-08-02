@@ -10,7 +10,7 @@
 providers:
   primary: yfinance             # provider used for prices/fundamentals
   yfinance:      {enabled: true}
-  nse:           {enabled: false}   # adds: delivery_data, official breadth
+  nse:           {enabled: false}   # adds: delivery_data, fii_dii_flows (nselib; fragile scraper, opt-in)
   zerodha_kite:  {enabled: false, api_key: "", access_token: ""}
   upstox:        {enabled: false, api_key: ""}
   fyers:         {enabled: false, api_key: ""}
@@ -210,6 +210,12 @@ scoring:
     fundamentals: 0.15
     risk: 0.10
   top_n: 2
+  min_universe_for_percentile_rank: 30  # IBD-style RS percentile ranking only
+                                        # kicks in once this many symbols were
+                                        # scanned this run; below it, percentiles
+                                        # of a handful of stocks aren't meaningful
+                                        # and relative_strength_score falls back
+                                        # to the fixed clamp curve.
 
 targets:
   min_upside_pct: 5.0

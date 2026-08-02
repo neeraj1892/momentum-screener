@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from screener.filters.risk import risk_quality_score, risk_vetoes
 from screener.filters.trend import ema_alignment, higher_highs_lows, trend_score
@@ -9,7 +10,11 @@ from screener.fundamentals.engine import (
 )
 from screener.indicators.engine import compute_snapshot
 from screener.scoring.recommender import build_trade_plan, confidence_score
-from screener.scoring.scorer import composite_score, volume_score
+from screener.scoring.scorer import (
+    composite_score,
+    relative_strength_score,
+    volume_score,
+)
 from tests.conftest import make_ohlcv, make_uptrend
 
 
@@ -197,3 +202,55 @@ def test_volume_score_rewards_above_vwap_over_below(cfg, benchmark):
     s_stretched = volume_score(df, stretched, cfg)[0]
     s_below = volume_score(df, below, cfg)[0]
     assert s_above > s_stretched > s_below
+
+
+def test_volume_score_delivery_pct_no_op_when_absent(cfg, benchmark):
+    """delivery_pct omitted (the default: no provider supplies it) must
+    reproduce the exact pre-existing score — no regression for the common
+    case where the nse provider is disabled."""
+    df = make_ohlcv(seed=31)
+    snap = compute_snapshot(df, benchmark, cfg)
+    score_omitted, reasons_omitted = volume_score(df, snap, cfg)
+    score_none, reasons_none = volume_score(df, snap, cfg, None)
+    assert score_omitted == pytest.approx(score_none)
+    assert reasons_omitted == reasons_none
+
+
+def test_volume_score_rewards_high_delivery_over_low(cfg, benchmark):
+    df = make_ohlcv(seed=31)
+    snap = compute_snapshot(df, benchmark, cfg)
+    s_high, r_high = volume_score(df, snap, cfg, 75.0)
+    s_mid, _ = volume_score(df, snap, cfg, 45.0)
+    s_low, r_low = volume_score(df, snap, cfg, 15.0)
+    assert s_high > s_mid > s_low
+    assert any("delivery" in r for r in r_high)
+    assert any("delivery" in r for r in r_low)
+
+
+def test_relative_strength_score_percentile_rank_against_universe(cfg):
+    """IBD-style RS percentile: 4 of the 5 universe values (-5, 0, 5, 10) are
+    <= 10, so RS=10 lands at the 80th percentile — deterministic, hand-checked
+    math, not a vague "score increased" assertion."""
+    universe = [-5.0, 0.0, 5.0, 10.0, 20.0]
+    snap = {"rs_21d": 10.0, "rs_63d": 10.0}
+    score, reasons = relative_strength_score(
+        snap, cfg, universe_rs_values={21: universe, 63: universe}
+    )
+    assert score == pytest.approx(80.0)
+    assert any("percentile" in r for r in reasons)
+
+
+def test_relative_strength_score_backward_compatible_without_universe(cfg):
+    """universe_rs_values omitted (or None) must reproduce the pre-existing
+    fixed clamp-curve formula exactly, for both callers that never opt in
+    (recoanalyzer) and small ad-hoc scans below the percentile-rank
+    universe-size threshold."""
+    from screener.core.utils import clamp
+
+    for rs in (-20.0, -10.0, -5.0, -1.0, 0.0, 1.0, 5.0, 10.0, 20.0, 40.0):
+        expected = clamp(60 + rs * (6 if rs <= 0 else 4))
+        snap = {"rs_21d": rs, "rs_63d": rs}
+        score_omitted, _ = relative_strength_score(snap, cfg)
+        score_none, _ = relative_strength_score(snap, cfg, None, None)
+        assert score_omitted == pytest.approx(expected)
+        assert score_none == pytest.approx(expected)
