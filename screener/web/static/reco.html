@@ -34,11 +34,12 @@
   th,td { padding:9px 11px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
   th { color:var(--dim); font-size:10px; text-transform:uppercase; letter-spacing:.05em; cursor:pointer; user-select:none; }
   th:hover { color:var(--text); }
+  tr.filters th { cursor:default; text-transform:none; padding:4px 11px; }
   tr:last-child td { border-bottom:0; }
   .badge { padding:2px 8px; border-radius:20px; font-size:10px; font-weight:700; white-space:nowrap; }
-  .g{background:#173325;color:var(--green)} .b{background:#14324a;color:var(--accent)}
-  .a{background:#3a2c10;color:var(--amber)} .r{background:#3b1a1c;color:var(--red)}
-  .n{background:#22262f;color:var(--dim)}
+  .g{background:#E3EBDD;color:var(--green)} .b{background:#DEE7EC;color:var(--accent)}
+  .a{background:#F2E6C9;color:var(--amber)} .r{background:#F1DCDA;color:var(--red)}
+  .n{background:#E6E3D9;color:var(--dim)}
   .pos{color:var(--green)} .neg{color:var(--red)}
   .reasons{color:var(--dim); font-size:13px; white-space:normal;}
   .empty{color:var(--dim); padding:18px; background:var(--card); border-radius:10px}
@@ -113,6 +114,7 @@ identical quantitative standards for every source.</div>
 const $ = id => document.getElementById(id);
 const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
 let STATE = null, LAST = null, sortKey = 'rank', sortAsc = true;
+let FILTERS = { symbol:'', score:'', expret:'', current:'', dist:'', target:'', stopLoss:'', rr:'', ageDays:'', health:'', verdict:'' };
 
 const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'n',
   'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
@@ -127,11 +129,13 @@ const GLOSSARY = {
     'Wait for Pullback': 'Good stock, wait for a dip',
     'Accumulate': 'Buy gradually',
     'Watchlist': 'Keep an eye on it',
+    'Expired': 'Too old to act on — skip it',
   },
   health: {
     'Too extended': 'Stretched — risen a lot fast',
     'Deteriorated': 'Weaker than when recommended',
     'Still attractive': 'Still looks good',
+    'Expired': 'Call is stale for its type',
   },
   component: {
     'market_compatibility': 'Fits current market?',
@@ -142,10 +146,86 @@ const GLOSSARY = {
 };
 const gloss = (cat, key) => (GLOSSARY[cat] && GLOSSARY[cat][key]) || key;
 const componentLabel = k => GLOSSARY.component[k] || k.replace(/_/g,' ');
+
+const numFilter = key => `<input type="number" placeholder="min" value="${FILTERS[key]}" style="width:100%" onchange="FILTERS.${key}=this.value; render(STATE)">`;
+const FILTER_UI = {
+  symbol: () => `<input type="text" placeholder="search…" value="${FILTERS.symbol}" style="width:100%" onchange="FILTERS.symbol=this.value; render(STATE)">`,
+  score: () => numFilter('score'), expret: () => numFilter('expret'),
+  current: () => numFilter('current'), dist: () => numFilter('dist'),
+  target: () => numFilter('target'), stopLoss: () => numFilter('stopLoss'),
+  rr: () => numFilter('rr'), ageDays: () => numFilter('ageDays'),
+  health: () => `<select style="width:100%" onchange="FILTERS.health=this.value; render(STATE)">
+    <option value="">All</option>${Object.keys(HEALTH_CLASS).map(k=>`<option value="${k}" ${FILTERS.health===k?'selected':''}>${gloss('health',k)}</option>`).join('')}</select>`,
+  verdict: () => `<select style="width:100%" onchange="FILTERS.verdict=this.value; render(STATE)">
+    <option value="">All</option>${Object.keys(VERDICT_CLASS).map(k=>`<option value="${k}" ${FILTERS.verdict===k?'selected':''}>${gloss('verdict',k)}</option>`).join('')}</select>`,
+};
 const reasonText = s => !s ? s : s
+  .replace(/^(.+?) \((.+?)-style\) in (.+?) \/ (.+?) -> (\d+)\/100$/,
+    'This is a $1 call (a $2-style approach) — right now the broader market is in a "$3" trend with "$4" volatility, which is why it scores $5 out of 100 for fit')
+  .replace(/price above rising 20\/50\/200 EMA stack/g, "it's trading above its short, medium and long-term average lines, which are all sloping upward — a textbook uptrend")
+  .replace(/higher highs/g, 'each recent peak has topped the last one')
+  .replace(/higher lows/g, "each dip has held above the previous one — buyers stepping in earlier each time")
+  .replace(/50 EMA rising/g, "its 50-day average trend line is pointing up")
+  .replace(/RSI (\d+) in ideal (\d+)-(\d+) band/g, 'its momentum gauge (RSI $1) is in the sweet spot — not overheated, not weak')
+  .replace(/ADX (\d+) confirms trend strength/g, 'the trend-strength reading (ADX $1) shows this is a real trend, not just noise')
+  .replace(/MACD above signal with positive histogram/g, "its trend-following indicator (MACD) is pointing up")
+  .replace(/20-day ROC ([\d.-]+)% — steady, not parabolic/g, "it's gained $1% over the last 20 days — a steady climb, not a risky spike")
+  .replace(/relative volume ([\d.]+)x \(expansion\)/g, 'trading volume is running $1x normal — more people are piling in')
+  .replace(/relative volume ([\d.]+)x building/g, 'trading volume is starting to pick up ($1x normal)')
+  .replace(/OBV rising \(accumulation\)/g, 'the volume trend shows steady buying pressure building underneath')
+  .replace(/up\/down volume ratio ([\d.]+)/g, 'buying volume has outweighed selling volume ($1x)')
+  .replace(/outperforming Nifty by ([\d.]+)% over (\d+) sessions/g, "it's beaten the overall market by $1% over the last $2 trading days")
+  .replace(/sector lagging Nifty by ([\d.]+)%/g, 'its sector as a whole is lagging the broader market by $1%')
+  .replace(/low beta ([\d.]+)/g, 'it moves less sharply than the market (beta $1) — relatively steady')
+  .replace(/controlled 6-month drawdown \(([\d.-]+)%\)/g, 'over the last 6 months its worst dip was a manageable $1%')
+  .replace(/stable ATR/g, "its day-to-day price swings have been steady, not erratic")
+  .replace(/extended ([\d.]+)% above 50 EMA \(max (\d+)%\)/g, "it's run up $1% above its 50-day average — beyond the usual $2% comfort zone, so it may be due a pause")
+  .replace(/parabolic: \+(\d+)% in 20 sessions/g, "it's shot up $1% in just the last 20 trading days — a spike like that can reverse fast")
+  .replace(/exhausted gap-up of ([\d.]+)% not held/g, "it jumped $1% at the open on a big day but couldn't hold those gains — a caution sign")
+  .replace(/RSI (\d+) above hard cap (\d+)/g, 'its momentum gauge (RSI $1) has pushed into overbought territory (above $2)')
+  .replace(/beta ([\d.]+) above cap ([\d.]+)/g, 'it swings $1x as hard as the market — more than the $2x comfort limit')
+  .replace(/ATR ([\d.]+)% of price too volatile/g, 'its daily price swings ($1% of price) are too wild for comfort')
+  .replace(/sitting on weak\/undefined support/g, "there's no solid price floor nearby to cushion a further drop")
   .replace(/distribution days/g, 'heavy selling days')
-  .replace(/MFE\/MAE/g, 'best/worst it reached after the call')
-  .replace(/ADX (\d+) confirms trend strength/g, 'trend is strong and steady (ADX $1)');
+  .replace(/MFE\/MAE/g, 'best/worst it reached after the call');
+
+function volatilityStory(atrPct) {
+  if (atrPct == null) return "volatility data isn't available";
+  if (atrPct < 1.5) return `it moves fairly calmly day to day (about ${fmt(atrPct)}% average daily swing)`;
+  if (atrPct < 3) return `it has fairly normal day-to-day swings (about ${fmt(atrPct)}% on average)`;
+  return `it can swing hard day to day (about ${fmt(atrPct)}% average daily move) — size any position accordingly`;
+}
+
+function scoreStory(r, symbol) {
+  const comps = r.scores.components, contrib = r.scores.factor_contributions, reasons = r.component_reasons;
+  const entries = Object.keys(comps).map(k => ({
+    key: k, score: comps[k], contrib: contrib[k], reason: (reasons[k]||[])[0]
+  })).sort((a,b)=>b.contrib-a.contrib);
+  const describe = e => `${componentLabel(e.key).toLowerCase()}${e.reason?` — ${reasonText(e.reason)}`:` (scored ${fmt(e.score)}/100)`}`;
+  const good = entries.filter(e=>e.score>=60 && e.key!=='market_compatibility').slice(0,3);
+  const bad = entries.filter(e=>e.score<45 && e.key!=='market_compatibility').slice(0,2);
+
+  let story = `<b>${symbol}</b> scored <b>${fmt(r.scores.overall)}/100</b> (grade ${r.scores.grade}). Here's the story behind that number: `;
+  story += good.length ? `what's working in its favor is ${good.map(describe).join('; ')}. `
+                       : `nothing stood out as a clear strength here. `;
+  if (bad.length) story += `what's holding it back is ${bad.map(describe).join('; ')}. `;
+  const mc = (reasons.market_compatibility||[])[0];
+  if (mc) story += reasonText(mc) + '. ';
+  story += `On the bumpiness front, ${volatilityStory(r.risk_metrics.atr_pct)}. `;
+  const ev = r.historical_evidence;
+  if (ev && ev.calibrated) {
+    story += `Looking at similar setups historically, this kind of pattern reached its first target ${ev.p_t1_pct}% of the time and its second target ${ev.p_t2_pct}% of the time, averaging ${ev.ev_pct>=0?'a gain of +':'a loss of '}${fmt(Math.abs(ev.ev_pct))}% overall. `;
+  }
+  story += `Put together, that's why this currently reads as "<b>${gloss('verdict', r.verdict)}</b>."`;
+  return story;
+}
+
+function badgeTitle(raw, r) {
+  if (raw === 'Expired' && r) {
+    return `${raw} — ${r.timeline.age_days} days since this ${r.rec_type} call was made, which is too old to act on for this call type.`;
+  }
+  return raw;
+}
 
 async function load() {
   const s = await (await fetch('/api/reco/state')).json();
@@ -173,7 +253,7 @@ function render(s) {
   if (!filteredRecs.length) {
     $('results').innerHTML = '<div class="empty">No recommendations yet — add one below or bulk-import.</div>';
   } else {
-    const rows = filteredRecs.map(rec => {
+    let rows = filteredRecs.map(rec => {
       const r = byId[rec.id];
       return {rec, r,
         rank: r?r.rank:999, symbol: rec.symbol,
@@ -181,8 +261,25 @@ function render(s) {
         expret: r?r.entry_validation.expected_return_pct:null,
         health: r?r.health:'—', verdict: r?r.verdict:'not analyzed',
         current: r?r.entry_validation.current_price:null,
-        dist: r?r.entry_validation.distance_from_entry_pct:null};
+        dist: r?r.entry_validation.distance_from_entry_pct:null,
+        target: r?r.entry_validation.target:null,
+        stopLoss: r?r.entry_validation.stop_loss:null,
+        rr: r?r.entry_validation.reward_risk:null,
+        ageDays: r?r.timeline.age_days:null};
     });
+    rows = rows.filter(x =>
+      (!FILTERS.symbol || x.symbol.toLowerCase().includes(FILTERS.symbol.toLowerCase())) &&
+      (!FILTERS.health || x.health === FILTERS.health) &&
+      (!FILTERS.verdict || x.verdict === FILTERS.verdict) &&
+      (!FILTERS.score || (x.score!=null && x.score >= +FILTERS.score)) &&
+      (!FILTERS.expret || (x.expret!=null && x.expret >= +FILTERS.expret)) &&
+      (!FILTERS.current || (x.current!=null && x.current >= +FILTERS.current)) &&
+      (!FILTERS.dist || (x.dist!=null && x.dist >= +FILTERS.dist)) &&
+      (!FILTERS.target || (x.target!=null && x.target >= +FILTERS.target)) &&
+      (!FILTERS.stopLoss || (x.stopLoss!=null && x.stopLoss >= +FILTERS.stopLoss)) &&
+      (!FILTERS.rr || (x.rr!=null && x.rr >= +FILTERS.rr)) &&
+      (!FILTERS.ageDays || (x.ageDays!=null && x.ageDays >= +FILTERS.ageDays))
+    );
     rows.sort((a,b)=>{
       const va=a[sortKey], vb=b[sortKey];
       if (va==null) return 1; if (vb==null) return -1;
@@ -190,12 +287,18 @@ function render(s) {
     });
     const cols = [['rank','#'],['symbol','Stock'],['score','Score'],
       ['expret','Potential upside %'],['current','Price now'],['dist','vs your entry %'],
+      ['target','Target ₹'],['stopLoss','Stop-loss ₹'],['rr','Reward : Risk'],['ageDays','Since call'],
       ['health','Status'],['verdict','What to do']];
     const COL_HELP = {
       expret: 'Expected percentage return if the target is hit',
       dist: 'Percentage change from the original entry price',
+      target: 'Price at which the call aims to book profit',
+      stopLoss: 'Price below which the call is considered wrong — exit here to cap the loss',
+      rr: 'For every ₹1 risked, how many rupees of potential gain — higher is better',
+      ageDays: 'Days since this recommendation was made',
     };
     let h = '<table><tr>' + cols.map(([k,l])=>`<th onclick="sortBy('${k}')"${COL_HELP[k]?` title="${COL_HELP[k]}"`:''}>${l}${sortKey===k?(sortAsc?' ▲':' ▼'):''}</th>`).join('') + '<th></th></tr>';
+    h += '<tr class="filters">' + cols.map(([k])=>`<th>${FILTER_UI[k]?FILTER_UI[k]():''}</th>`).join('') + '<th></th></tr>';
     for (const x of rows) {
       h += `<tr>
         <td>${x.rank===999?'—':x.rank}</td>
@@ -203,21 +306,21 @@ function render(s) {
         <td><b style="font-size:20px">${fmt(x.score)}</b> <span class="reasons">${x.grade||'—'}</span></td>
         <td>${fmt(x.expret)}</td><td>₹${fmt(x.current)}</td>
         <td class="${x.dist>0?'pos':x.dist<0?'neg':''}">${x.dist==null?'—':(x.dist>0?'+':'')+fmt(x.dist)}</td>
-        <td><span class="badge ${HEALTH_CLASS[x.health]||'n'}" title="${x.health}">${gloss('health',x.health)}</span></td>
-        <td><span class="badge ${VERDICT_CLASS[x.verdict]||'n'}" title="${x.verdict}">${gloss('verdict',x.verdict)}</span></td>
+        <td>${x.target==null?'—':'₹'+fmt(x.target)}</td>
+        <td>${x.stopLoss==null?'—':'₹'+fmt(x.stopLoss)}</td>
+        <td>${x.rr==null?'—':'1 : '+fmt(x.rr)}</td>
+        <td>${x.ageDays==null?'—':x.ageDays+'d'}</td>
+        <td><span class="badge ${HEALTH_CLASS[x.health]||'n'}" title="${badgeTitle(x.health,x.r)}">${gloss('health',x.health)}</span></td>
+        <td><span class="badge ${VERDICT_CLASS[x.verdict]||'n'}" title="${badgeTitle(x.verdict,x.r)}">${gloss('verdict',x.verdict)}</span></td>
         <td><button class="del" onclick="delReco('${x.rec.id}')">✕</button></td>
       </tr>`;
       if (x.r) {
         const reasons = reasonText((x.r.component_reasons.technical||[]).concat(x.r.component_reasons.market_compatibility||[]).join(' · '));
-        const contrib = Object.entries(x.r.scores.factor_contributions)
-          .map(([k,v])=>`${componentLabel(k)} ${v}`).join(' · ');
-        const ev = x.r.historical_evidence;
         h += `<tr><td></td><td colspan="${cols.length}" class="reasons">
           ${reasons}
           ${x.r.risk_metrics.risk_vetoes.length?`<br><span style="color:var(--amber)">flags: ${reasonText(x.r.risk_metrics.risk_vetoes.join('; '))}</span>`:''}
           <details><summary>Show score breakdown</summary>
-            contributions: ${contrib}<br>volatility (ATR): ${fmt(x.r.risk_metrics.atr_pct)}%
-            ${ev&&ev.calibrated?`<br>historically similar setups: hit first target ${ev.p_t1_pct}% of the time, hit second target ${ev.p_t2_pct}% of the time, average result ${ev.ev_pct>=0?'+':''}${ev.ev_pct}%`:''}
+            ${scoreStory(x.r, x.symbol)}
           </details>
         </td></tr>`;
       }
