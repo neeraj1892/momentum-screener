@@ -33,10 +33,26 @@ def test_metrics_math():
     assert m["profit_factor"] == round(13 / 4, 2)
     assert m["expectancy_pct"] == round((8 - 4 + 5) / 3, 2)
     assert m["max_drawdown_pct"] <= 0
+    assert m["calmar"] == float("inf")  # monotonic equity -> zero drawdown
+    assert m["ulcer_index"] == 0.0
     assert "permutation_p_value" in m
     assert "permutation_significant" in m
     assert "bootstrap_mean_return_low_pct" in m
     assert "bootstrap_mean_return_high_pct" in m
+
+
+def test_calmar_and_ulcer_with_real_drawdown():
+    # Equity rises to 1.2, drops to 0.9 (a real -25% drawdown), recovers to 1.1.
+    values = (
+        list(np.linspace(1.0, 1.2, 100))
+        + list(np.linspace(1.2, 0.9, 50))
+        + list(np.linspace(0.9, 1.1, 150))
+    )
+    equity = pd.Series(values, index=pd.bdate_range("2025-01-01", periods=300))
+    m = compute_metrics([], equity)
+    assert m["max_drawdown_pct"] < -20  # the 1.2 -> 0.9 leg
+    assert m["calmar"] == round(m["cagr_pct"] / abs(m["max_drawdown_pct"]), 2)
+    assert m["ulcer_index"] > 0
     assert "significance_note" in m
 
 

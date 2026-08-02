@@ -294,7 +294,11 @@ def compute_metrics(
         else 0.0
     )
     running_max = equity.cummax()
-    max_dd = float((equity / running_max - 1).min() * 100) if len(equity) else 0.0
+    dd_series = (
+        (equity / running_max - 1) * 100 if len(equity) else pd.Series(dtype=float)
+    )
+    max_dd = float(dd_series.min()) if len(dd_series) else 0.0
+    ulcer_index = float(np.sqrt((dd_series**2).mean())) if len(dd_series) else 0.0
     downside = daily[daily < 0]
 
     win_rate = len(wins) / len(rets) * 100 if len(rets) else 0.0
@@ -338,6 +342,8 @@ def compute_metrics(
         "avg_gain_pct": round(avg_gain, 2),
         "avg_loss_pct": round(avg_loss, 2),
         "max_drawdown_pct": round(max_dd, 2),
+        "calmar": (round(cagr * 100 / abs(max_dd), 2) if max_dd else float("inf")),
+        "ulcer_index": round(ulcer_index, 2),
         "sharpe": (
             round(float(daily.mean() / daily.std(ddof=1) * np.sqrt(252)), 2)
             if len(daily) > 1 and daily.std(ddof=1)

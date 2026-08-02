@@ -732,6 +732,8 @@ def cmd_backtest(args) -> int:
         "avg_gain_pct",
         "avg_loss_pct",
         "max_drawdown_pct",
+        "calmar",
+        "ulcer_index",
         "sharpe",
         "sortino",
         "permutation_p_value",
