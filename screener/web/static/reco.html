@@ -188,7 +188,7 @@ const reasonText = s => !s ? s : s
   .replace(/parabolic: \+(\d+)% in 20 sessions/g, "it's shot up $1% in just the last 20 trading days — a spike like that can reverse fast")
   .replace(/exhausted gap-up of ([\d.]+)% not held/g, "it jumped $1% at the open on a big day but couldn't hold those gains — a caution sign")
   .replace(/RSI (\d+) above hard cap (\d+)/g, 'its momentum gauge (RSI $1) has pushed into overbought territory (above $2)')
-  .replace(/beta ([\d.]+) above cap ([\d.]+)/g, 'it swings $1x as hard as the market — more than the $2x comfort limit')
+  .replace(/beta (\d+(?:\.\d+)?) above cap (\d+(?:\.\d+)?)/g, 'it swings $1x as hard as the market — more than the $2x comfort limit')
   .replace(/ATR ([\d.]+)% of price too volatile/g, 'its daily price swings ($1% of price) are too wild for comfort')
   .replace(/sitting on weak\/undefined support/g, "there's no solid price floor nearby to cushion a further drop")
   .replace(/distribution days/g, 'heavy selling days')
@@ -201,7 +201,7 @@ function volatilityStory(atrPct) {
   return `it can swing hard day to day (about ${fmt(atrPct)}% average daily move) — size any position accordingly`;
 }
 
-function scoreStory(r, symbol) {
+function scoreStory(r, symbol, history) {
   const comps = r.scores.components, contrib = r.scores.factor_contributions, reasons = r.component_reasons;
   const entries = Object.keys(comps).map(k => ({
     key: k, score: comps[k], contrib: contrib[k], reason: (reasons[k]||[])[0]
@@ -232,6 +232,10 @@ function scoreStory(r, symbol) {
     story += `<br><b>Historical odds:</b> similar setups reached their first target ${ev.p_t1_pct}% of the time and their second target ${ev.p_t2_pct}% of the time, averaging ${ev.ev_pct>=0?'a gain of +':'a loss of '}${fmt(Math.abs(ev.ev_pct))}% overall. `;
   }
   story += `<br>Put together, that's why this currently reads as "<b>${gloss('verdict', r.verdict)}</b>" — ${reasonText(r.verdict_reason) || ''}`;
+  if (history && history.length > 1) {
+    const trend = history.slice(-6).map(h => `${h.as_of}: ${gloss('verdict', h.verdict)} (${fmt(h.overall)})`).join(' → ');
+    story += `<br><b>Trend over past analyses:</b> ${trend}`;
+  }
   return story;
 }
 
@@ -334,7 +338,7 @@ function render(s) {
           ${reasons}
           ${x.r.risk_metrics.risk_vetoes.length?`<br><span style="color:var(--amber)">flags: ${reasonText(x.r.risk_metrics.risk_vetoes.join('; '))}</span>`:''}
           <details><summary>Analysis</summary>
-            ${scoreStory(x.r, x.symbol)}
+            ${scoreStory(x.r, x.symbol, x.rec.history)}
           </details>
         </td></tr>`;
       }

@@ -542,11 +542,33 @@ class RecommendationAnalyzer:
                 f"strong enough to chase it anyway."
             )
         if vetoes or overall < 45 or health == "Deteriorated":
-            reason = (
-                f"Risk flags raised: {'; '.join(vetoes)}."
-                if vetoes
-                else f"Score is too low ({overall:.0f}/100) to recommend."
-            )
+            if vetoes and overall >= 45 and health != "Deteriorated":
+                # Score/health are otherwise fine — the vetoes alone are what's
+                # blocking this. Show what it'd be without them so it's clear
+                # what has to clear, not just a dead-end label.
+                would_be, _ = self._verdict(
+                    rec,
+                    overall,
+                    compat,
+                    health,
+                    health_reason,
+                    in_zone,
+                    current,
+                    zone_hi,
+                    [],
+                )
+                reason = (
+                    f"Risk flags raised: {'; '.join(vetoes)}. Underlying score of "
+                    f'{overall:.0f}/100 would otherwise qualify for "{would_be}" — '
+                    f"it's these flags holding it back; re-running Analyze after "
+                    f"they clear will reflect the change."
+                )
+            else:
+                reason = (
+                    f"Risk flags raised: {'; '.join(vetoes)}."
+                    if vetoes
+                    else f"Score is too low ({overall:.0f}/100) to recommend."
+                )
             return "Avoid", reason
         if overall >= float(ra.min_score_strong_buy) and in_zone and compat >= 60:
             return "Strong Buy", (
