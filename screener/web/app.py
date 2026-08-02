@@ -50,6 +50,13 @@ class RecoIn(BaseModel):
     notes: str = ""
 
 
+class RecoQuarterlyIn(BaseModel):
+    revenue_yoy_pct: float | None = None
+    profit_yoy_pct: float | None = None
+    eps_yoy_pct: float | None = None
+    note: str = ""
+
+
 class RecoPreviewIn(BaseModel):
     url: str | None = None  # Google Sheets shareable link
     content: str | None = None  # pasted CSV/JSON
@@ -479,6 +486,41 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         if not reco_repo.remove(rec_id):
             raise HTTPException(404, f"no recommendation {rec_id}")
         return {"ok": True}
+
+    @app.post("/api/reco/{rec_id}/quarterly")
+    def reco_set_quarterly(rec_id: str, body: RecoQuarterlyIn):
+        if reco_repo.get(rec_id) is None:
+            raise HTTPException(404, f"no recommendation {rec_id}")
+        fields = (body.revenue_yoy_pct, body.profit_yoy_pct, body.eps_yoy_pct)
+        if all(f is None for f in fields):
+            reco_repo.set_manual_quarterly(rec_id, None)
+            return {"ok": True, "cleared": True}
+        parts = []
+        if body.revenue_yoy_pct is not None:
+            d = "up" if body.revenue_yoy_pct >= 0 else "down"
+            parts.append(f"revenue {d} {abs(body.revenue_yoy_pct):.1f}% vs a year ago")
+        if body.profit_yoy_pct is not None:
+            d = "up" if body.profit_yoy_pct >= 0 else "down"
+            parts.append(
+                f"net profit {d} {abs(body.profit_yoy_pct):.1f}% vs a year ago"
+            )
+        summary = (
+            "User-verified: "
+            + (", ".join(parts) if parts else "figures provided")
+            + "."
+        )
+        if body.note:
+            summary += f" ({body.note})"
+        data = {
+            "summary": summary,
+            "revenue_yoy_pct": body.revenue_yoy_pct,
+            "profit_yoy_pct": body.profit_yoy_pct,
+            "eps_yoy_pct": body.eps_yoy_pct,
+            "note": body.note,
+            "user_provided": True,
+        }
+        reco_repo.set_manual_quarterly(rec_id, data)
+        return {"ok": True, "quarterly": data}
 
     def _pipeline():
         from ..recoanalyzer.importer import ImportPipeline

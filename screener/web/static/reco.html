@@ -35,7 +35,7 @@
   th { color:var(--dim); font-size:10px; text-transform:uppercase; letter-spacing:.05em; cursor:pointer; user-select:none; }
   th:hover { color:var(--text); }
   tr.filters th { cursor:default; text-transform:none; padding:4px 11px; }
-  tr.hdr th { position:sticky; top:0; background:var(--card); z-index:2; }
+  tr.hdr th { position:sticky; top:0; background:var(--card); z-index:2; box-shadow:0 1px 0 var(--line); }
   tr:last-child td { border-bottom:0; }
   .badge { padding:2px 8px; border-radius:20px; font-size:10px; font-weight:700; white-space:nowrap; }
   .g{background:#E3EBDD;color:var(--green)} .b{background:#DEE7EC;color:var(--accent)}
@@ -55,7 +55,7 @@
   .reasons details > summary::-webkit-details-marker { display:none; }
   .reasons details[open] > summary { margin-bottom:8px; }
   #status { font-size:12px; color:var(--dim); }
-  .wrap { overflow-x:auto; }
+  .wrap { overflow:auto; max-height:75vh; border:1px solid var(--line); border-radius:10px; }
 </style>
 </head>
 <body>
@@ -212,8 +212,45 @@ function earningsStory(qr) {
   const bits = [];
   if (qr.revenue_yoy_pct != null) bits.push(`revenue ${qr.revenue_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.revenue_yoy_pct))}%`);
   if (qr.profit_yoy_pct != null) bits.push(`net profit ${qr.profit_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.profit_yoy_pct))}%`);
-  return bits.length ? `In the most recent quarter, ${bits.join(' and ')}, both versus a year earlier`
-                     : "The latest quarterly numbers didn't show a clear direction";
+  const body = bits.length ? `In the most recent quarter, ${bits.join(' and ')}, both versus a year earlier`
+                           : "The latest quarterly numbers didn't show a clear direction";
+  return qr.user_provided
+    ? `${body} (figures you corrected${qr.note?` — ${qr.note}`:''})`
+    : `${body} <span class="reasons">(via Yahoo Finance — this can diverge from official filings, especially for banks/NBFCs; correct it below if you spot a mismatch)</span>`;
+}
+
+function quarterlyOverrideForm(rec) {
+  const mq = rec.manual_quarterly || {};
+  const idSafe = rec.id.replace(/[^a-z0-9]/gi, '_');
+  return `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+    <details><summary>Correct this quarter's data</summary>
+      <div class="bar" style="margin-top:8px">
+        <input type="number" step="0.1" placeholder="revenue YoY %" id="mq-rev-${idSafe}" value="${mq.revenue_yoy_pct ?? ''}">
+        <input type="number" step="0.1" placeholder="profit YoY %" id="mq-profit-${idSafe}" value="${mq.profit_yoy_pct ?? ''}">
+        <input type="number" step="0.1" placeholder="EPS growth %" id="mq-eps-${idSafe}" value="${mq.eps_yoy_pct ?? ''}">
+        <input type="text" placeholder="source note (optional)" id="mq-note-${idSafe}" style="width:220px" value="${mq.note || ''}">
+        <button onclick="saveQuarterlyOverride('${rec.id}','${idSafe}')">Save</button>
+        ${mq.user_provided ? `<button class="ghost" onclick="clearQuarterlyOverride('${rec.id}','${idSafe}')">Clear override</button>` : ''}
+      </div>
+    </details>
+  </div>`;
+}
+
+async function saveQuarterlyOverride(id, idSafe) {
+  const num = v => v === '' ? null : +v;
+  const body = {
+    revenue_yoy_pct: num($(`mq-rev-${idSafe}`).value),
+    profit_yoy_pct: num($(`mq-profit-${idSafe}`).value),
+    eps_yoy_pct: num($(`mq-eps-${idSafe}`).value),
+    note: $(`mq-note-${idSafe}`).value,
+  };
+  await fetch(`/api/reco/${id}/quarterly`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  load();
+}
+
+async function clearQuarterlyOverride(id) {
+  await fetch(`/api/reco/${id}/quarterly`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
+  load();
 }
 
 function scoreStory(r, symbol, history) {
@@ -363,6 +400,7 @@ function render(s) {
           ${x.r.risk_metrics.risk_vetoes.length?`<br><span style="color:var(--amber)">flags: ${reasonText(x.r.risk_metrics.risk_vetoes.join('; '))}</span>`:''}
           <details><summary>Analysis</summary>
             ${scoreStory(x.r, x.symbol, x.rec.history)}
+            ${quarterlyOverrideForm(x.rec)}
           </details>
         </td></tr>`;
       }

@@ -5,6 +5,7 @@ each import path funnels through the same normalization so the analysis
 engine sees one schema. Duplicate (service, symbol, date) entries replace
 the previous version, keeping its history.
 """
+
 from __future__ import annotations
 
 import json
@@ -25,6 +26,7 @@ class ImportDisabled(RuntimeError):
 class RecommendationRepository:
     def __init__(self, cfg: Config):
         from ..paths import resolve
+
         self.cfg = cfg
         self.path = resolve(str(cfg.reco_analyzer.store_file))
         self._lock = threading.Lock()
@@ -36,11 +38,11 @@ class RecommendationRepository:
                 return json.loads(self.path.read_text())
             except Exception:
                 pass
-        return {"recommendations": {}, "last_analysis": None,
-                "last_analyzed_at": None}
+        return {"recommendations": {}, "last_analysis": None, "last_analyzed_at": None}
 
     def _save(self) -> None:
         from ..paths import atomic_write_json
+
         atomic_write_json(self.path, self._data)
 
     def _flag(self, name: str) -> bool:
@@ -99,11 +101,23 @@ class RecommendationRepository:
                 d["price_at_reco"] = round(price, 2)
                 self._save()
 
+    def set_manual_quarterly(self, rec_id: str, data: dict | None) -> bool:
+        """User-corrected quarterly figures, overriding the provider's data
+        for scoring. `data=None` clears the override."""
+        with self._lock:
+            d = self._data["recommendations"].get(rec_id)
+            if d is None:
+                return False
+            d["manual_quarterly"] = data
+            self._save()
+            return True
+
     def store_analysis(self, report: dict) -> None:
         with self._lock:
             self._data["last_analysis"] = report
             self._data["last_analyzed_at"] = datetime.now().isoformat(
-                timespec="seconds")
+                timespec="seconds"
+            )
             self._save()
 
     def last_analysis(self) -> dict | None:

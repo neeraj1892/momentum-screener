@@ -66,6 +66,11 @@ class Recommendation:
     # Advisory values are never overwritten; `used` selects tracking values.
     levels: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)  # unknown import columns
+    # User-corrected quarterly figures, overriding the auto-fetched provider
+    # data when set: {"summary", "revenue_yoy_pct", "profit_yoy_pct",
+    # "eps_yoy_pct", "note", "user_provided": True}. Source data (yfinance)
+    # can diverge from official filings, especially for banks/NBFCs.
+    manual_quarterly: dict | None = None
     import_status: str = ""  # VALID / PARTIAL / ...
     import_warnings: list = field(default_factory=list)
 

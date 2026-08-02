@@ -239,7 +239,12 @@ class RecommendationAnalyzer:
         r_score, r_reasons = risk_quality_score(df, snap, cfg)
 
         qr = None
-        if dims["analysis_quarterly_results"]["enabled"]:
+        if rec.manual_quarterly:
+            # User-corrected figures take precedence over the provider's
+            # data — source quarterly financials (yfinance) can diverge
+            # from official filings, especially for banks/NBFCs.
+            qr = rec.manual_quarterly
+        elif dims["analysis_quarterly_results"]["enabled"]:
             qr = _quarterly_language(
                 self.stack.primary.get_quarterly_financials(rec.symbol)
             )
