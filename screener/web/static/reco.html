@@ -168,6 +168,10 @@ const reasonText = s => !s ? s : s
   .replace(/^(.+?) \((.+?)-style\) in (.+?) \/ (.+?) -> (\d+)\/100$/,
     'This is a $1 call (a $2-style approach) — right now the broader market is in a "$3" trend with "$4" volatility, which is why it scores $5 out of 100 for fit')
   .replace(/price above rising 20\/50\/200 EMA stack/g, "it's trading above its short, medium and long-term average lines, which are all sloping upward — a textbook uptrend")
+  .replace(/price below 20 EMA/g, "it's trading below its 20-day average price — a short-term warning sign")
+  .replace(/price below 50 EMA/g, "it's trading below its 50-day average price — a medium-term warning sign")
+  .replace(/price below 200 EMA/g, "it's trading below its 200-day average price — a long-term warning sign")
+  .replace(/EMAs not aligned 20>50>200/g, "its short, medium and long-term average lines aren't stacked the way they would be in a healthy uptrend")
   .replace(/higher highs/g, 'each recent peak has topped the last one')
   .replace(/higher lows/g, "each dip has held above the previous one — buyers stepping in earlier each time")
   .replace(/50 EMA rising/g, "its 50-day average trend line is pointing up")
@@ -179,6 +183,7 @@ const reasonText = s => !s ? s : s
   .replace(/relative volume ([\d.]+)x building/g, 'trading volume is starting to pick up ($1x normal)')
   .replace(/OBV rising \(accumulation\)/g, 'the volume trend shows steady buying pressure building underneath')
   .replace(/up\/down volume ratio ([\d.]+)/g, 'buying volume has outweighed selling volume ($1x)')
+  .replace(/sector outperforming Nifty by ([\d.]+)% over (\d+) sessions/g, "its sector as a whole is beating the market by $1% over the last $2 trading days")
   .replace(/outperforming Nifty by ([\d.]+)% over (\d+) sessions/g, "it's beaten the overall market by $1% over the last $2 trading days")
   .replace(/sector lagging Nifty by ([\d.]+)%/g, 'its sector as a whole is lagging the broader market by $1%')
   .replace(/low beta ([\d.]+)/g, 'it moves less sharply than the market (beta $1) — relatively steady')
@@ -201,40 +206,58 @@ function volatilityStory(atrPct) {
   return `it can swing hard day to day (about ${fmt(atrPct)}% average daily move) — size any position accordingly`;
 }
 
+function earningsStory(qr) {
+  if (!qr) return "There's no fresh quarterly data to go on here";
+  const bits = [];
+  if (qr.revenue_yoy_pct != null) bits.push(`revenue ${qr.revenue_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.revenue_yoy_pct))}%`);
+  if (qr.profit_yoy_pct != null) bits.push(`net profit ${qr.profit_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.profit_yoy_pct))}%`);
+  return bits.length ? `In the most recent quarter, ${bits.join(' and ')}, both versus a year earlier`
+                     : "The latest quarterly numbers didn't show a clear direction";
+}
+
 function scoreStory(r, symbol, history) {
   const comps = r.scores.components, contrib = r.scores.factor_contributions, reasons = r.component_reasons;
   const entries = Object.keys(comps).map(k => ({
     key: k, score: comps[k], contrib: contrib[k], reason: (reasons[k]||[])[0]
   })).sort((a,b)=>b.contrib-a.contrib);
-  const describe = e => `${componentLabel(e.key).toLowerCase()}${e.reason?` — ${reasonText(e.reason)}`:` (scored ${fmt(e.score)}/100)`}`;
-  const good = entries.filter(e=>e.score>=60 && e.key!=='market_compatibility').slice(0,3);
-  const bad = entries.filter(e=>e.score<45 && e.key!=='market_compatibility').slice(0,2);
+  // technical/momentum/volume/earnings/market_compatibility each get their own
+  // dedicated sentence below — skip them here so nothing is said twice.
+  const SKIP = new Set(['market_compatibility', 'earnings', 'technical', 'momentum', 'volume']);
+  const good = entries.filter(e=>e.score>=60 && !SKIP.has(e.key)).slice(0,3);
+  const bad = entries.filter(e=>e.score<45 && !SKIP.has(e.key)).slice(0,2);
+  const describeGood = e => `${componentLabel(e.key)}${e.reason ? ` — ${reasonText(e.reason)}` : ` (a solid ${fmt(e.score)}/100)`}`;
+  const describeBad = e => `${componentLabel(e.key)}${e.reason ? ` — ${reasonText(e.reason)}` : ` (a weak ${fmt(e.score)}/100)`}`;
 
   const dist = r.entry_validation.distance_from_entry_pct;
-  let story = `<b>${symbol}</b> scored <b>${fmt(r.scores.overall)}/100</b> (grade ${r.scores.grade}), currently ${dist==null?'—':(dist>=0?'+':'')+fmt(dist)+'%'} vs entry. `;
-  story += good.length ? `What's working in its favor: ${good.map(describe).join('; ')}. `
+  const distTxt = dist==null ? '' : ` (${dist>=0?'+':''}${fmt(dist)}% versus its entry price)`;
+
+  let story = `<b>${symbol}</b> currently scores <b>${fmt(r.scores.overall)}/100</b>, grade ${r.scores.grade}${distTxt}. `;
+  story += good.length ? `Here's why: ${good.map(describeGood).join(', and ')}. `
                        : `Nothing stood out as a clear strength here. `;
-  if (bad.length) story += `What's holding it back: ${bad.map(describe).join('; ')}. `;
+  if (bad.length) story += `Working against it, ${bad.map(describeBad).join(', and ')}. `;
 
-  const trendBits = (reasons.technical||[]).concat(reasons.momentum||[]).slice(0,2).map(reasonText).join('; ');
-  story += `<br><b>Trend &amp; signals:</b> ${trendBits || 'no strong trend signal either way'}. `;
+  const trendBits = (reasons.technical||[]).concat(reasons.momentum||[]).slice(0,2).map(reasonText).join(', and ');
+  story += `On the chart, ${trendBits || "there's no strong trend signal either way"}. `;
 
-  const volBits = (reasons.volume||[]).slice(0,2).map(reasonText).join('; ');
-  story += `<br><b>Market interest:</b> ${volBits || "trading volume is unremarkable right now"}. `;
+  const volBits = (reasons.volume||[]).slice(0,2).map(reasonText).join(', and ');
+  story += `Trading interest ${volBits ? `backs this up — ${volBits}` : 'is unremarkable right now'}. `;
 
-  story += `<br><b>Earnings:</b> ${r.quarterly_results ? r.quarterly_results.summary : 'no recent quarterly data available'}. `;
+  story += `${earningsStory(r.quarterly_results)}. `;
 
   const mc = (reasons.market_compatibility||[])[0];
-  if (mc) story += `<br><b>Market fit:</b> ${reasonText(mc)}. `;
-  story += `<b>Volatility:</b> ${volatilityStory(r.risk_metrics.atr_pct)}. `;
+  if (mc) story += `${reasonText(mc)}. `;
+  story += `Day to day, ${volatilityStory(r.risk_metrics.atr_pct)}. `;
+
   const ev = r.historical_evidence;
   if (ev && ev.calibrated) {
-    story += `<br><b>Historical odds:</b> similar setups reached their first target ${ev.p_t1_pct}% of the time and their second target ${ev.p_t2_pct}% of the time, averaging ${ev.ev_pct>=0?'a gain of +':'a loss of '}${fmt(Math.abs(ev.ev_pct))}% overall. `;
+    story += `Looking at how similar setups have played out before, this kind of pattern reached its first target ${ev.p_t1_pct}% of the time and its second target ${ev.p_t2_pct}% of the time, averaging ${ev.ev_pct>=0?'a gain of +':'a loss of '}${fmt(Math.abs(ev.ev_pct))}% overall. `;
   }
-  story += `<br>Put together, that's why this currently reads as "<b>${gloss('verdict', r.verdict)}</b>" — ${reasonText(r.verdict_reason) || ''}`;
+
+  story += `Put it all together and that's why this currently reads as "<b>${gloss('verdict', r.verdict)}</b>" — ${reasonText(r.verdict_reason) || ''}`;
+
   if (history && history.length > 1) {
-    const trend = history.slice(-6).map(h => `${h.as_of}: ${gloss('verdict', h.verdict)} (${fmt(h.overall)})`).join(' → ');
-    story += `<br><b>Trend over past analyses:</b> ${trend}`;
+    const trend = history.slice(-6).map(h => `${gloss('verdict', h.verdict)} (${fmt(h.overall)}) on ${h.as_of}`).join(', then ');
+    story += ` Checking back over recent analyses, this call went: ${trend}.`;
   }
   return story;
 }
