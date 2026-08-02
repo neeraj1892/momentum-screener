@@ -147,6 +147,9 @@ trend:
   ema_slow: 200
   require_ema_alignment: true   # 20 > 50 > 200 and price above all three
   swing_lookback: 60            # window for higher-high / higher-low check
+  bb_period: 20                  # Bollinger Band window
+  bb_std: 2.0                    # Bollinger Band width in std deviations
+  bb_squeeze_lookback: 60        # window for judging if bandwidth is contracted
 
 momentum:
   rsi_period: 14

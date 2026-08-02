@@ -118,6 +118,28 @@ def vwap_bands(df: pd.DataFrame, period: int = 20) -> pd.DataFrame:
     )
 
 
+def bollinger_bands(
+    close: pd.Series, period: int = 20, num_std: float = 2.0
+) -> pd.DataFrame:
+    """Rolling SMA +/- `num_std` standard deviations, plus bandwidth (band
+    width as a fraction of the middle band — contracts into a "squeeze"
+    before breakouts, expands during trending/volatile moves) and %B
+    (where price sits within the bands: 0 = lower band, 1 = upper band)."""
+    mid = sma(close, period)
+    std = close.rolling(period).std(ddof=0)
+    upper = mid + num_std * std
+    lower = mid - num_std * std
+    return pd.DataFrame(
+        {
+            "bb_mid": mid,
+            "bb_upper": upper,
+            "bb_lower": lower,
+            "bb_bandwidth": (upper - lower) / mid,
+            "bb_percent_b": (close - lower) / (upper - lower),
+        }
+    )
+
+
 # --------------------------------------------------------------------------
 # Volatility / statistics
 # --------------------------------------------------------------------------
@@ -213,6 +235,15 @@ def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame, cfg) -> dict:
     snap["vwap_lower1"] = float(vw["vwap_lower1"].iloc[-1])
     snap["vwap_upper2"] = float(vw["vwap_upper2"].iloc[-1])
     snap["vwap_lower2"] = float(vw["vwap_lower2"].iloc[-1])
+    bb = bollinger_bands(close, cfg.trend.bb_period, float(cfg.trend.bb_std))
+    snap["bb_bandwidth"] = float(bb["bb_bandwidth"].iloc[-1])
+    snap["bb_percent_b"] = float(bb["bb_percent_b"].iloc[-1])
+    bw_tail = bb["bb_bandwidth"].tail(int(cfg.trend.bb_squeeze_lookback)).dropna()
+    snap["bb_squeeze"] = (
+        bool(snap["bb_bandwidth"] <= bw_tail.quantile(0.25))
+        if len(bw_tail) >= 20
+        else False
+    )
     for p in list(cfg.momentum.rs_periods):
         snap[f"rs_{p}d"] = relative_strength(close, benchmark["close"], p)
     snap["ext_above_ema50_pct"] = (snap["close"] / snap["ema50"] - 1) * 100

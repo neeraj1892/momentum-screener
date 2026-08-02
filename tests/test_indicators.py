@@ -75,6 +75,31 @@ def test_vwap_bands_deterministic():
     pd.testing.assert_frame_equal(a, b)
 
 
+def test_bollinger_bands_ordering_and_shape():
+    df = make_ohlcv(daily_vol=0.01, seed=23)
+    bb = ind.bollinger_bands(df["close"], period=20, num_std=2.0)
+    tail = bb.dropna()
+    assert len(tail) > 0
+    assert (tail["bb_lower"] <= tail["bb_mid"]).all()
+    assert (tail["bb_mid"] <= tail["bb_upper"]).all()
+    assert (tail["bb_bandwidth"] >= 0).all()
+
+
+def test_bollinger_bands_widens_with_volatility():
+    calm = make_ohlcv(daily_vol=0.005, seed=24)
+    wild = make_ohlcv(daily_vol=0.03, seed=24)
+    calm_bw = ind.bollinger_bands(calm["close"], period=20)["bb_bandwidth"].iloc[-1]
+    wild_bw = ind.bollinger_bands(wild["close"], period=20)["bb_bandwidth"].iloc[-1]
+    assert wild_bw > calm_bw
+
+
+def test_bollinger_bands_deterministic():
+    df = make_ohlcv(daily_vol=0.01, seed=25)
+    a = ind.bollinger_bands(df["close"], period=20)
+    b = ind.bollinger_bands(df["close"].copy(), period=20)
+    pd.testing.assert_frame_equal(a, b)
+
+
 def test_snapshot_deterministic(cfg, uptrend, benchmark):
     a = ind.compute_snapshot(uptrend, benchmark, cfg)
     b = ind.compute_snapshot(uptrend.copy(), benchmark.copy(), cfg)

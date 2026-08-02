@@ -30,6 +30,16 @@ def test_trend_score_ordering(cfg, uptrend, downtrend, benchmark):
     assert up > down
 
 
+def test_trend_score_rewards_squeeze_breakout(cfg, uptrend, benchmark):
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    breakout = dict(snap, bb_squeeze=True, bb_percent_b=0.9)
+    no_squeeze = dict(snap, bb_squeeze=False, bb_percent_b=0.9)
+    s_breakout, reasons = trend_score(uptrend, breakout, cfg)
+    s_plain = trend_score(uptrend, no_squeeze, cfg)[0]
+    assert s_breakout > s_plain
+    assert "breaking out of a recent volatility squeeze" in reasons
+
+
 def test_parabolic_veto(cfg, benchmark):
     df = make_ohlcv(seed=21)
     # manufacture a vertical 50% move in the last 20 sessions

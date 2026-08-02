@@ -28,6 +28,20 @@ sustained buying), landing in the "stretched but still bullish" bucket
 (score 70) rather than the top bucket (100) — a small, expected dip in
 their volume component and composite total. TCS (value strategy) is
 unaffected; it doesn't use volume_score.
+
+Updated 2026-08-03 (same day): trend_score() gained a 5th bonus —
+breaking out of a Bollinger-Band volatility squeeze (bb_bandwidth in the
+bottom quartile of its trailing 60-day range, plus price pushing into
+the upper band), adapted from evaluating the `ta` library's Bollinger
+Band implementation. The existing 4 bonuses (EMA alignment/higher-highs/
+higher-lows/50-EMA-rising) summed to exactly 100 on their own, so they
+were rescaled by 0.9 (40/20/20/20 -> 36/18/18/18) to make room for the
+new +10 squeeze bonus. Neither RELIANCE's nor WIPRO's healthy-uptrend
+fixture is currently in a squeeze (both are smoothly, continuously
+trending, not coiling out of a quiet base), so their trend component
+correctly drops from the old 100.0 cap to the new 90.0 cap (max without
+a squeeze) — composite totals dip accordingly. TCS (value strategy)
+doesn't use trend_score and is unaffected.
 """
 
 import pytest
@@ -37,10 +51,10 @@ from tests.conftest import make_bull_benchmark, make_healthy_uptrend
 from tests.test_regime_value import ModeStub
 
 GOLDEN_RANKING = ["RELIANCE", "WIPRO", "TCS"]
-GOLDEN_SCORES = {"RELIANCE": 86.17, "WIPRO": 85.61, "TCS": 92.86}
+GOLDEN_SCORES = {"RELIANCE": 83.67, "WIPRO": 83.11, "TCS": 92.86}
 GOLDEN_COMPONENTS = {
     "RELIANCE": {
-        "trend": 100.0,
+        "trend": 90.0,
         "momentum": 80.7,
         "volume": 83.3,
         "relative_strength": 71.2,
@@ -48,7 +62,7 @@ GOLDEN_COMPONENTS = {
         "risk": 79.2,
     },
     "WIPRO": {
-        "trend": 100.0,
+        "trend": 90.0,
         "momentum": 88.4,
         "volume": 89.7,
         "relative_strength": 50.3,
