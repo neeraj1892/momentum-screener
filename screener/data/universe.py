@@ -4,6 +4,7 @@ Constituents come from NSE's official archive CSV, with a bundled snapshot
 as fallback. Tradability filters (price floor, liquidity floor, circuit
 history) are applied later against actual price data in the pipeline.
 """
+
 from __future__ import annotations
 
 import io
@@ -15,7 +16,9 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 NSE_NIFTY500_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
-SNAPSHOT_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "nifty500_snapshot.csv"
+SNAPSHOT_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "nifty500_snapshot.csv"
+)
 
 
 def load_constituents(refresh: bool = True) -> pd.DataFrame:
@@ -28,9 +31,10 @@ def load_constituents(refresh: bool = True) -> pd.DataFrame:
     if refresh:
         try:
             import requests
+
             resp = requests.get(
-                NSE_NIFTY500_URL, timeout=15,
-                headers={"User-Agent": "Mozilla/5.0"})
+                NSE_NIFTY500_URL, timeout=15, headers={"User-Agent": "Mozilla/5.0"}
+            )
             resp.raise_for_status()
             df = pd.read_csv(io.StringIO(resp.text))
             log.info("Fetched %d Nifty 500 constituents from NSE", len(df))
@@ -61,8 +65,7 @@ def load_constituents_asof(date: str, refresh: bool = False):
     Returns (DataFrame[symbol, name, industry], survivorship_biased: bool).
     """
     if HISTORY_DIR.exists():
-        dated = sorted(p for p in HISTORY_DIR.glob("*.csv")
-                       if p.stem <= str(date)[:10])
+        dated = sorted(p for p in HISTORY_DIR.glob("*.csv") if p.stem <= str(date)[:10])
         if dated:
             df = pd.read_csv(dated[-1])
             df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
@@ -74,8 +77,9 @@ def load_constituents_asof(date: str, refresh: bool = False):
     return load_constituents(refresh), True
 
 
-def passes_tradability(ohlcv: pd.DataFrame, min_price: float,
-                       min_adtv_crore: float, max_circuit_days: int) -> tuple[bool, str]:
+def passes_tradability(
+    ohlcv: pd.DataFrame, min_price: float, min_adtv_crore: float, max_circuit_days: int
+) -> tuple[bool, str]:
     """Deterministic tradability screen applied to a price history frame.
 
     Returns (passed, reason_if_failed).
