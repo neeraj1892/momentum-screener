@@ -8,6 +8,7 @@ day are fast and fully reproducible.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from datetime import datetime, timedelta
@@ -16,6 +17,8 @@ from pathlib import Path
 import pandas as pd
 
 from .provider import MarketDataProvider, normalize_ohlcv
+
+log = logging.getLogger(__name__)
 
 # Fundamental fields we try to extract from yfinance's info dict.
 _FUNDAMENTAL_FIELDS = {
@@ -155,6 +158,11 @@ def _read_cache(stem: Path, ttl: timedelta) -> pd.DataFrame | None:
             return pd.read_parquet(pq)
         except ImportError:
             pass
+        except Exception:
+            # Truncated/corrupt cache file (e.g. an interrupted write left a
+            # 0-byte parquet) — treat as a cache miss so the caller re-fetches
+            # instead of crashing; the next successful write overwrites it.
+            log.warning("Corrupt cache file %s, re-fetching", pq, exc_info=True)
     if _fresh(pkl, ttl):
         return pd.read_pickle(pkl)
     return None
