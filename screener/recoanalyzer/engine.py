@@ -21,7 +21,11 @@ from ..data.providers import build_provider_stack
 from ..data.universe import load_constituents
 from ..filters.risk import risk_quality_score, risk_vetoes
 from ..filters.trend import trend_score
-from ..fundamentals.engine import fundamental_score
+from ..fundamentals.engine import (
+    corrected_eps_growth,
+    fundamental_score,
+    quarterly_earnings_summary,
+)
 from ..scoring.scorer import momentum_score, relative_strength_score, volume_score
 from .models import TYPE_STYLE, Recommendation
 from .repository import RecommendationRepository
@@ -245,7 +249,7 @@ class RecommendationAnalyzer:
             # from official filings, especially for banks/NBFCs.
             qr = rec.manual_quarterly
         elif dims["analysis_quarterly_results"]["enabled"]:
-            qr = _quarterly_language(
+            qr = quarterly_earnings_summary(
                 self.stack.primary.get_quarterly_financials(rec.symbol)
             )
         e_score = _earnings_trend_score(qr)
@@ -256,8 +260,9 @@ class RecommendationAnalyzer:
             # above for the earnings component) over yfinance's separate
             # .info earningsGrowth field, which for several NSE names
             # reports a materially different number for the same period.
-            fund = dict(self.stack.primary.get_fundamentals(rec.symbol))
-            fund["eps_growth"] = qr["eps_yoy_pct"] / 100
+            fund = corrected_eps_growth(
+                self.stack.primary.get_fundamentals(rec.symbol), qr
+            )
             fq_score, fq_pos, fq_neg = fundamental_score(fund, industry, cfg)
             fq = {"score": fq_score, "positives": fq_pos, "concerns": fq_neg}
         f_score = fq["score"] if fq else 50.0
@@ -703,67 +708,6 @@ def _parse_horizon_days(text: str | None) -> int | None:
     if not nums or not unit_match:
         return None
     return max(nums) * _HORIZON_UNIT_DAYS[unit_match.group(0).lower()]
-
-
-def _quarterly_language(qf: dict | None) -> dict | None:
-    """Plain-language yoy comparison from a `.quarterly_financials`-shaped
-    dict: {line_item: {"YYYY-MM-DD": value}}. Compares the latest quarter to
-    the same quarter a year earlier when available, else the prior quarter.
-    """
-    if not qf:
-        return None
-
-    def find_row(*needles: str) -> dict | None:
-        for key, row in qf.items():
-            if any(n in key.lower() for n in needles):
-                return row
-        return None
-
-    def yoy(row: dict | None) -> tuple[float, str] | None:
-        if not row:
-            return None
-        dates = sorted((d for d, v in row.items() if v is not None), reverse=True)
-        if len(dates) < 2:
-            return None
-        latest = dates[0]
-        ly, lm = int(latest[:4]), int(latest[5:7])
-        prior = next(
-            (d for d in dates[1:] if int(d[:4]) == ly - 1 and int(d[5:7]) == lm),
-            dates[1],
-        )
-        latest_val, prior_val = row[latest], row[prior]
-        if not prior_val:
-            return None
-        return round((latest_val / prior_val - 1) * 100, 1), prior
-
-    revenue = find_row("total revenue", "revenue")
-    profit = find_row("net income")
-    eps = find_row("diluted eps")
-    rev_yoy, profit_yoy, eps_yoy = yoy(revenue), yoy(profit), yoy(eps)
-    if rev_yoy is None and profit_yoy is None:
-        return None
-
-    parts = []
-    if rev_yoy is not None:
-        pct, _ = rev_yoy
-        parts.append(
-            f"revenue {'up' if pct >= 0 else 'down'} {abs(pct):.1f}% " f"vs a year ago"
-        )
-    if profit_yoy is not None:
-        pct, _ = profit_yoy
-        parts.append(
-            f"net profit {'up' if pct >= 0 else 'down'} {abs(pct):.1f}% "
-            f"vs a year ago"
-        )
-    return {
-        "summary": "Latest quarter: " + ", ".join(parts) + ".",
-        "revenue_yoy_pct": rev_yoy[0] if rev_yoy else None,
-        "profit_yoy_pct": profit_yoy[0] if profit_yoy else None,
-        # Computed from the same quarterly filing, not yfinance's separate
-        # (and, for several NSE names, inconsistent) .info earningsGrowth
-        # field — used to correct the fundamentals component's EPS reading.
-        "eps_yoy_pct": eps_yoy[0] if eps_yoy else None,
-    }
 
 
 def _earnings_trend_score(qr: dict | None) -> float:

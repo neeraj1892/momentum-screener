@@ -194,6 +194,12 @@ fundamentals:
   eps_growth_min: 0.0
   revenue_growth_min: 0.0
   missing_field_score: 50       # neutral score when a field is unavailable
+  # Override yfinance's .info eps_growth with the YoY trend computed from
+  # its own quarterly_financials, which has been observed to disagree
+  # sharply for at least one NSE bank stock. Costs one extra network call
+  # per symbol (cache-backed, ~48h TTL) — disable for faster/cheaper
+  # full-universe scans on a cache-cold run.
+  correct_eps_from_quarterly: true
 
 scoring:
   weights:

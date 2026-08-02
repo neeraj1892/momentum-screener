@@ -2,7 +2,11 @@ import pandas as pd
 
 from screener.filters.risk import risk_quality_score, risk_vetoes
 from screener.filters.trend import ema_alignment, higher_highs_lows, trend_score
-from screener.fundamentals.engine import fundamental_score
+from screener.fundamentals.engine import (
+    corrected_eps_growth,
+    fundamental_score,
+    quarterly_earnings_summary,
+)
 from screener.indicators.engine import compute_snapshot
 from screener.scoring.recommender import build_trade_plan, confidence_score
 from screener.scoring.scorer import composite_score, volume_score
@@ -87,6 +91,38 @@ def test_financials_skip_debt_check(cfg):
     s_fin, _, concerns = fundamental_score(f, "Financial Services", cfg)
     _, _, concerns_nonfin = fundamental_score(f, "Chemicals", cfg)
     assert not concerns and concerns_nonfin
+
+
+def test_quarterly_earnings_summary_yoy():
+    qf = {
+        "Total Revenue": {"2026-06-30": 1200.0, "2025-06-30": 1000.0},
+        "Net Income": {"2026-06-30": 200.0, "2025-06-30": 150.0},
+        "Diluted EPS": {"2026-06-30": 2.75, "2025-06-30": 1.0},
+    }
+    qr = quarterly_earnings_summary(qf)
+    assert qr["revenue_yoy_pct"] == 20.0
+    assert qr["eps_yoy_pct"] == 175.0
+    assert "up" in qr["summary"]
+
+
+def test_quarterly_earnings_summary_none_when_no_data():
+    assert quarterly_earnings_summary(None) is None
+    assert quarterly_earnings_summary({}) is None
+
+
+def test_corrected_eps_growth_overrides_when_available():
+    fund = {"eps_growth": 0.02, "pe": 18.0}
+    qr = {"eps_yoy_pct": 175.0}
+    out = corrected_eps_growth(fund, qr)
+    assert out["eps_growth"] == 1.75
+    assert out["pe"] == 18.0
+    assert fund["eps_growth"] == 0.02  # original left untouched
+
+
+def test_corrected_eps_growth_unchanged_without_quarterly_data():
+    fund = {"eps_growth": 0.02}
+    assert corrected_eps_growth(fund, None) is fund
+    assert corrected_eps_growth(fund, {"eps_yoy_pct": None}) is fund
 
 
 def test_composite_deterministic_and_ordered(cfg, uptrend, downtrend, benchmark):

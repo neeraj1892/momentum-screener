@@ -2,11 +2,11 @@ import pandas as pd
 import pytest
 
 from screener.config import load_config
-from screener.core.features import FeatureEngine, available_features
+from screener.core.features import FeatureContext, FeatureEngine, available_features
 from screener.core.regime_engine import MarketRegimeEngine
 from screener.core.risk import RiskEngine, return_correlation, size_position
 from screener.data.provider import MarketDataProvider
-from screener.data.providers import build_provider_stack
+from screener.data.providers import ProviderStack, build_provider_stack
 from screener.platform import QuantPlatform
 from screener.strategies import build_strategies
 from tests.conftest import (
@@ -85,6 +85,54 @@ def test_feature_availability_follows_capabilities():
     lean = available_features(frozenset({"eod_prices"}))
     assert "fundamental_quality" not in lean
     assert "delivery_pct" not in full  # nobody supplies it yet
+
+
+class QuarterlyDetailStub(StubProvider):
+    """StubProvider that also declares fundamentals_detailed and tracks
+    whether get_quarterly_financials was called."""
+
+    capabilities = frozenset(
+        {"eod_prices", "fundamentals_basic", "fundamentals_detailed"}
+    )
+
+    def __init__(self, bench=None):
+        super().__init__(bench)
+        self.quarterly_calls = 0
+
+    def get_fundamentals(self, s):
+        fund = dict(super().get_fundamentals(s))
+        fund["eps_growth"] = 0.02  # yfinance's understated .info figure
+        return fund
+
+    def get_quarterly_financials(self, s):
+        self.quarterly_calls += 1
+        return {
+            "Diluted EPS": {"2026-06-30": 2.75, "2025-06-30": 1.0},  # +175% yoy
+            "Total Revenue": {"2026-06-30": 1200.0, "2025-06-30": 1000.0},
+        }
+
+
+def test_compute_symbol_corrects_eps_growth_when_flag_on():
+    cfg = load_config(overrides={"fundamentals": {"correct_eps_from_quarterly": True}})
+    stub = QuarterlyDetailStub()
+    stack = ProviderStack(primary=stub, capabilities=stub.capabilities)
+    engine = FeatureEngine(stack, cfg)
+    ctx = FeatureContext(benchmark=stub.get_benchmark_ohlcv(0))
+    feats = engine.compute_symbol("RELIANCE", stub.data["RELIANCE"], ctx)
+    assert stub.quarterly_calls == 1
+    assert feats["fundamentals_raw"]["eps_growth"] == 1.75
+    assert feats["earnings_growth"]["eps_growth"] == 1.75
+
+
+def test_compute_symbol_skips_quarterly_call_when_flag_off():
+    cfg = load_config(overrides={"fundamentals": {"correct_eps_from_quarterly": False}})
+    stub = QuarterlyDetailStub()
+    stack = ProviderStack(primary=stub, capabilities=stub.capabilities)
+    engine = FeatureEngine(stack, cfg)
+    ctx = FeatureContext(benchmark=stub.get_benchmark_ohlcv(0))
+    feats = engine.compute_symbol("RELIANCE", stub.data["RELIANCE"], ctx)
+    assert stub.quarterly_calls == 0
+    assert feats["fundamentals_raw"]["eps_growth"] == 0.02
 
 
 # ---------------------------------------------------------- regime engine ---

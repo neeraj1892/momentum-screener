@@ -20,6 +20,7 @@ Symbol features (availability depends on capabilities):
 Market context:
     breadth_pct, sector_rs, regime (7-class), benchmark frame
 """
+
 from __future__ import annotations
 
 import logging
@@ -30,7 +31,11 @@ import pandas as pd
 from ..config import Config
 from ..data.providers import ProviderStack
 from ..filters.trend import ema_alignment
-from ..fundamentals.engine import fundamental_score
+from ..fundamentals.engine import (
+    corrected_eps_growth,
+    fundamental_score,
+    quarterly_earnings_summary,
+)
 from ..indicators.engine import compute_snapshot
 from ..regime import compute_breadth, compute_sector_rs
 
@@ -63,13 +68,15 @@ FEATURE_REQUIREMENTS: dict[str, frozenset] = {
 
 
 def available_features(capabilities: frozenset) -> frozenset:
-    return frozenset(name for name, req in FEATURE_REQUIREMENTS.items()
-                     if req <= capabilities)
+    return frozenset(
+        name for name, req in FEATURE_REQUIREMENTS.items() if req <= capabilities
+    )
 
 
 @dataclass
 class FeatureContext:
     """Market-level features shared by all symbols in a run."""
+
     benchmark: pd.DataFrame
     breadth_pct: float | None = None
     sector_rs: dict = field(default_factory=dict)
@@ -86,25 +93,33 @@ class FeatureEngine:
 
     # -- market-level ------------------------------------------------------
 
-    def build_context(self, histories: dict[str, pd.DataFrame],
-                      industries: dict[str, str]) -> FeatureContext:
+    def build_context(
+        self, histories: dict[str, pd.DataFrame], industries: dict[str, str]
+    ) -> FeatureContext:
         from .regime_engine import MarketRegimeEngine
+
         benchmark = self.stack.primary.get_benchmark_ohlcv(
-            int(self.cfg.data.lookback_days))
+            int(self.cfg.data.lookback_days)
+        )
         min_universe = int(self.cfg.regime.get("breadth_min_universe", 100))
-        breadth = compute_breadth(histories) \
-            if len(histories) >= min_universe else None
-        sector_rs = compute_sector_rs(histories, industries, benchmark,
-                                      int(self.cfg.sector.rs_period)) \
-            if histories else {}
+        breadth = compute_breadth(histories) if len(histories) >= min_universe else None
+        sector_rs = (
+            compute_sector_rs(
+                histories, industries, benchmark, int(self.cfg.sector.rs_period)
+            )
+            if histories
+            else {}
+        )
         regime = MarketRegimeEngine(self.cfg).classify(benchmark, breadth)
-        return FeatureContext(benchmark=benchmark, breadth_pct=breadth,
-                              sector_rs=sector_rs, regime=regime)
+        return FeatureContext(
+            benchmark=benchmark, breadth_pct=breadth, sector_rs=sector_rs, regime=regime
+        )
 
     # -- symbol-level --------------------------------------------------------
 
-    def compute_symbol(self, symbol: str, df: pd.DataFrame,
-                       ctx: FeatureContext, industry: str = "") -> dict:
+    def compute_symbol(
+        self, symbol: str, df: pd.DataFrame, ctx: FeatureContext, industry: str = ""
+    ) -> dict:
         """Standardized FeatureSet for one symbol. Deterministic."""
         snap = compute_snapshot(df, ctx.benchmark, self.cfg)
         aligned, align_fails = ema_alignment(snap)
@@ -119,27 +134,48 @@ class FeatureEngine:
             "beta": snap["beta"],
             "liquidity": {"adtv_crore": snap["adtv_crore"]},
             "momentum_indicators": {
-                "rsi": snap["rsi"], "adx": snap["adx"], "roc": snap["roc"],
+                "rsi": snap["rsi"],
+                "adx": snap["adx"],
+                "roc": snap["roc"],
                 "macd_bullish": snap["macd_bullish"],
                 "macd_hist": snap["macd_hist"],
                 "rel_volume": snap["rel_volume"],
                 "obv_rising": snap["obv_rising"],
             },
-            "relative_strength": {f"rs_{p}d": snap.get(f"rs_{p}d")
-                                  for p in list(self.cfg.momentum.rs_periods)},
+            "relative_strength": {
+                f"rs_{p}d": snap.get(f"rs_{p}d")
+                for p in list(self.cfg.momentum.rs_periods)
+            },
             "sector_strength": ctx.sector_rs.get(industry),
         }
         if "fundamental_quality" in self.available:
             fund = self.stack.primary.get_fundamentals(symbol)
+            if (
+                self.cfg.fundamentals.get("correct_eps_from_quarterly", True)
+                and "fundamentals_detailed" in self.stack.capabilities
+            ):
+                # yfinance's .info earningsGrowth has been observed to
+                # diverge sharply from the same filing's own quarterly EPS
+                # trend for at least one NSE bank stock — prefer that trend.
+                qr = quarterly_earnings_summary(
+                    self.stack.primary.get_quarterly_financials(symbol)
+                )
+                fund = corrected_eps_growth(fund, qr)
             q_score, q_pos, q_neg = fundamental_score(fund, industry, self.cfg)
             features["fundamentals_raw"] = fund
             features["fundamental_quality"] = {
-                "score": q_score, "positives": q_pos, "concerns": q_neg}
-            features["valuation"] = {"pe": fund.get("pe"),
-                                     "forward_pe": fund.get("forward_pe")}
+                "score": q_score,
+                "positives": q_pos,
+                "concerns": q_neg,
+            }
+            features["valuation"] = {
+                "pe": fund.get("pe"),
+                "forward_pe": fund.get("forward_pe"),
+            }
             features["earnings_growth"] = {
                 "eps_growth": fund.get("eps_growth"),
-                "revenue_growth": fund.get("revenue_growth")}
+                "revenue_growth": fund.get("revenue_growth"),
+            }
             features["institutional_ownership"] = fund.get("institutional_holding")
         else:
             features["fundamentals_raw"] = {}
