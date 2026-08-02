@@ -10,7 +10,7 @@
 providers:
   primary: yfinance             # provider used for prices/fundamentals
   yfinance:      {enabled: true}
-  nse:           {enabled: false}   # adds: delivery_data, fii_dii_flows (nselib; fragile scraper, opt-in)
+  nse:           {enabled: true}    # adds: delivery_data, fii_dii_flows (nselib; fragile scraper, degrades gracefully)
   zerodha_kite:  {enabled: false, api_key: "", access_token: ""}
   upstox:        {enabled: false, api_key: ""}
   fyers:         {enabled: false, api_key: ""}

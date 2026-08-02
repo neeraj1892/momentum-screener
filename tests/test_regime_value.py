@@ -169,7 +169,12 @@ class ModeStub(MarketDataProvider):
 
 @pytest.fixture
 def scan_cfg():
-    return load_config(overrides={"universe": {"refresh_constituents": False}})
+    return load_config(
+        overrides={
+            "universe": {"refresh_constituents": False},
+            "providers": {"nse": {"enabled": False}},
+        }
+    )
 
 
 def test_scan_switches_to_value_mode_in_bear(scan_cfg):

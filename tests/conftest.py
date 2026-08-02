@@ -1,4 +1,5 @@
 """Synthetic, seeded OHLCV fixtures — deterministic across runs."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -7,14 +8,45 @@ import pytest
 
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from screener.config import load_config  # noqa: E402
 
 
-def make_ohlcv(days: int = 400, start_price: float = 500.0,
-               daily_drift: float = 0.0008, daily_vol: float = 0.012,
-               seed: int = 42, base_volume: float = 1_000_000) -> pd.DataFrame:
+@pytest.fixture(autouse=True)
+def _block_live_nselib_calls(monkeypatch):
+    """Tests must never make real NSE network calls. NSEProvider wraps
+    every nselib call in try/except and returns None on failure (it must
+    survive nselib's demonstrated fragility in production), so forcing
+    these to raise here degrades to a clean no-op — a safety net on top of
+    disabling providers.nse.enabled in the shared `cfg` fixture, since many
+    tests build their own load_config(overrides=...) and could easily omit
+    that override."""
+
+    def _blocked(*_a, **_k):
+        raise RuntimeError("nselib network calls are blocked in tests")
+
+    try:
+        import nselib.capital_market as _cm
+
+        monkeypatch.setattr(_cm, "deliverable_position_data", _blocked, raising=False)
+        import nselib.capital_market.capital_market_data as _cmd
+
+        monkeypatch.setattr(_cmd, "fii_dii_trading_activity", _blocked, raising=False)
+    except ImportError:
+        pass
+    yield
+
+
+def make_ohlcv(
+    days: int = 400,
+    start_price: float = 500.0,
+    daily_drift: float = 0.0008,
+    daily_vol: float = 0.012,
+    seed: int = 42,
+    base_volume: float = 1_000_000,
+) -> pd.DataFrame:
     """Geometric random walk with seeded RNG -> reproducible OHLCV."""
     rng = np.random.default_rng(seed)
     rets = rng.normal(daily_drift, daily_vol, days)
@@ -22,11 +54,15 @@ def make_ohlcv(days: int = 400, start_price: float = 500.0,
     spread = np.abs(rng.normal(0.006, 0.003, days))
     high = close * (1 + spread)
     low = close * (1 - spread)
-    open_ = np.concatenate([[start_price], close[:-1]]) * (1 + rng.normal(0, 0.002, days))
+    open_ = np.concatenate([[start_price], close[:-1]]) * (
+        1 + rng.normal(0, 0.002, days)
+    )
     volume = base_volume * np.exp(rng.normal(0, 0.3, days))
     idx = pd.bdate_range(end="2026-07-31", periods=days)
-    return pd.DataFrame({"open": open_, "high": high, "low": low,
-                         "close": close, "volume": volume}, index=idx)
+    return pd.DataFrame(
+        {"open": open_, "high": high, "low": low, "close": close, "volume": volume},
+        index=idx,
+    )
 
 
 def make_uptrend(days: int = 400, seed: int = 7) -> pd.DataFrame:
@@ -47,24 +83,28 @@ def make_downtrend(days: int = 400, seed: int = 9) -> pd.DataFrame:
     return make_ohlcv(days, daily_drift=-0.0015, daily_vol=0.016, seed=seed)
 
 
-def make_value_setup(days_up: int = 250, days_down: int = 100,
-                     days_stab: int = 60, seed: int = 25) -> pd.DataFrame:
+def make_value_setup(
+    days_up: int = 250, days_down: int = 100, days_stab: int = 60, seed: int = 25
+) -> pd.DataFrame:
     """Quality-stock chart: long rise, ~30% decline, then stabilization."""
     rng = np.random.default_rng(seed)
     r1 = rng.normal(0.0015, 0.009, days_up)
-    r2 = rng.normal(-0.0034, 0.010, days_down)     # ~-35% leg down
-    r3 = rng.normal(0.0004, 0.004, days_stab)      # basing, gentle recovery
+    r2 = rng.normal(-0.0034, 0.010, days_down)  # ~-35% leg down
+    r3 = rng.normal(0.0004, 0.004, days_stab)  # basing, gentle recovery
     rets = np.concatenate([r1, r2, r3])
     close = 500 * np.exp(np.cumsum(rets))
     days = len(rets)
     spread = np.abs(rng.normal(0.005, 0.002, days))
-    df = pd.DataFrame({
-        "open": np.concatenate([[500], close[:-1]]),
-        "high": close * (1 + spread),
-        "low": close * (1 - spread),
-        "close": close,
-        "volume": 1_000_000 * np.exp(rng.normal(0, 0.3, days)),
-    }, index=pd.bdate_range(end="2026-07-31", periods=days))
+    df = pd.DataFrame(
+        {
+            "open": np.concatenate([[500], close[:-1]]),
+            "high": close * (1 + spread),
+            "low": close * (1 - spread),
+            "close": close,
+            "volume": 1_000_000 * np.exp(rng.normal(0, 0.3, days)),
+        },
+        index=pd.bdate_range(end="2026-07-31", periods=days),
+    )
     return df
 
 
@@ -83,8 +123,22 @@ def make_healthy_uptrend(seed: int = 7) -> pd.DataFrame:
     gentle alternating up/down closes (RSI stays in band) + volume pickup."""
     df = make_ohlcv(400, daily_drift=0.0013, daily_vol=0.009, seed=seed)
     anchor = df["close"].iloc[-13]
-    pattern = np.array([1.004, 0.999, 1.005, 0.998, 1.004, 1.000,
-                        1.005, 0.999, 1.004, 1.001, 1.005, 1.002])
+    pattern = np.array(
+        [
+            1.004,
+            0.999,
+            1.005,
+            0.998,
+            1.004,
+            1.000,
+            1.005,
+            0.999,
+            1.004,
+            1.001,
+            1.005,
+            1.002,
+        ]
+    )
     df.iloc[-12:, df.columns.get_loc("close")] = anchor * np.cumprod(pattern)
     df["high"] = df[["high", "close"]].max(axis=1)
     df["low"] = df[["low", "close"]].min(axis=1)
@@ -94,7 +148,12 @@ def make_healthy_uptrend(seed: int = 7) -> pd.DataFrame:
 
 @pytest.fixture
 def cfg():
-    return load_config()
+    # Tests must be hermetic regardless of config.yaml's live-provider
+    # defaults — nse (nselib) is a real network scraper; force it off here
+    # so no test silently depends on NSE being reachable. Tests that
+    # specifically exercise the live nse path build their own config with
+    # an explicit override instead of using this fixture.
+    return load_config(overrides={"providers": {"nse": {"enabled": False}}})
 
 
 @pytest.fixture

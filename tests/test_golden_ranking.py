@@ -90,7 +90,12 @@ GOLDEN_REGIME = ("bull", "Bull")
 def golden_scan():
     from screener.pipeline import run_scan
 
-    cfg = load_config(overrides={"universe": {"refresh_constituents": False}})
+    cfg = load_config(
+        overrides={
+            "universe": {"refresh_constituents": False},
+            "providers": {"nse": {"enabled": False}},
+        }
+    )
     stub = ModeStub(make_bull_benchmark())
     stub.data["RELIANCE"] = make_healthy_uptrend(seed=7)
     stub.data["WIPRO"] = make_healthy_uptrend(seed=10)
@@ -136,7 +141,12 @@ def test_tqs_is_outside_the_ranking_path():
     stub.data["WIPRO"] = make_healthy_uptrend(seed=10)
     on = run_scan(
         stub,
-        load_config(overrides={"universe": {"refresh_constituents": False}}),
+        load_config(
+            overrides={
+                "universe": {"refresh_constituents": False},
+                "providers": {"nse": {"enabled": False}},
+            }
+        ),
         symbols=["RELIANCE", "WIPRO", "TCS", "INFY"],
     )
     off = run_scan(
@@ -145,6 +155,7 @@ def test_tqs_is_outside_the_ranking_path():
             overrides={
                 "universe": {"refresh_constituents": False},
                 "tqs": {"enabled": False},
+                "providers": {"nse": {"enabled": False}},
             }
         ),
         symbols=["RELIANCE", "WIPRO", "TCS", "INFY"],
