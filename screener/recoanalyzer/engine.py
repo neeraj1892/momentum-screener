@@ -9,6 +9,7 @@ and traceable.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -306,28 +307,79 @@ class RecommendationAnalyzer:
 
         # --- health (ordered deterministic rules) ---------------------------
         vetoes = risk_vetoes(df, snap, cfg)
-        max_age = int(ra.max_age_days.get(rec.rec_type, 365))
+        horizon_days = _parse_horizon_days(rec.metadata.get("horizon"))
+        max_age = (
+            horizon_days
+            if horizon_days is not None
+            else int(ra.max_age_days.get(rec.rec_type, 365))
+        )
         extended = gain_pct > float(ra.extension_pct)
         if target_hit:
             health = "Already achieved target"
+            health_reason = (
+                f"Price has already reached the ₹{rec.target:.2f} target "
+                f"(hit {mfe_pct:+.1f}% from entry at its peak since the call)."
+            )
         elif age_days > max_age:
             health = "Expired"
+            basis = (
+                f"the source's own stated timeframe for this call ({horizon_days} days)"
+                if horizon_days is not None
+                else f"the usual shelf life for a '{rec.rec_type}' call ({max_age} days)"
+            )
+            health_reason = (
+                f"This call is {age_days} days old, past {basis} — "
+                f"considered too stale to act on now."
+            )
         elif extended or (
             vetoes and any("extended" in v or "parabolic" in v for v in vetoes)
         ):
             health = "Too extended"
+            health_reason = (
+                f"Up {gain_pct:+.1f}% since entry — it's risen further/faster than "
+                f"is comfortable to chase at this price."
+            )
         elif overall < 45 or (current < entry_eff * 0.97 and t_score < 40):
             health = "Deteriorated"
+            health_reason = (
+                f"Score has fallen to {overall:.0f}/100"
+                + (
+                    f" and price has slipped {gain_pct:.1f}% below entry with a weakening chart"
+                    if current < entry_eff * 0.97 and t_score < 40
+                    else ""
+                )
+                + " — this no longer looks like the opportunity it was."
+            )
         elif overall >= 65 and in_zone:
             health = "Still attractive"
+            health_reason = (
+                f"Score is strong ({overall:.0f}/100) and price is still within "
+                f"the original buy zone."
+            )
         elif current >= entry_eff and overall >= 60:
             health = "Improved"
+            health_reason = (
+                f"Price is above entry and the score has strengthened to "
+                f"{overall:.0f}/100 since the call was made."
+            )
         else:
             health = "Neutral"
+            health_reason = (
+                f"Nothing decisive either way — score {overall:.0f}/100, "
+                f"{gain_pct:+.1f}% from entry."
+            )
 
         # --- verdict ---------------------------------------------------------
-        verdict = self._verdict(
-            rec, overall, compat, health, in_zone, current, zone_hi, vetoes
+        verdict, verdict_reason = self._verdict(
+            rec,
+            overall,
+            compat,
+            health,
+            health_reason,
+            in_zone,
+            current,
+            zone_hi,
+            vetoes,
         )
 
         # --- historical evidence ----------------------------------------------
@@ -424,7 +476,9 @@ class RecommendationAnalyzer:
             "level_performance": _level_performance(rec, df, entry_eff),
             "import_status": rec.import_status or None,
             "health": health,
+            "health_reason": health_reason,
             "verdict": verdict,
+            "verdict_reason": verdict_reason,
             "risk_metrics": {
                 "atr_pct": round(snap["atr_pct"], 2),
                 "beta": (
@@ -458,26 +512,66 @@ class RecommendationAnalyzer:
         return result
 
     def _verdict(
-        self, rec, overall, compat, health, in_zone, current, zone_hi, vetoes
-    ) -> str:
+        self,
+        rec,
+        overall,
+        compat,
+        health,
+        health_reason,
+        in_zone,
+        current,
+        zone_hi,
+        vetoes,
+    ) -> tuple[str, str]:
         ra = self.cfg.reco_analyzer
         if health == "Expired":
-            return "Expired"
+            return "Expired", health_reason
         if health == "Already achieved target":
-            return "Too Late"
+            return (
+                "Too Late",
+                "The target's already been hit, so there's no fresh entry to make here.",
+            )
         if health == "Too extended":
-            return "Wait for Pullback" if overall >= 60 else "Too Late"
+            if overall >= 60:
+                return "Wait for Pullback", (
+                    f"Good underlying score ({overall:.0f}/100) but the price has run up "
+                    f"too far, too fast — wait for it to cool off before entering."
+                )
+            return "Too Late", (
+                f"Price has run up too far and the score ({overall:.0f}/100) isn't "
+                f"strong enough to chase it anyway."
+            )
         if vetoes or overall < 45 or health == "Deteriorated":
-            return "Avoid"
+            reason = (
+                f"Risk flags raised: {'; '.join(vetoes)}."
+                if vetoes
+                else f"Score is too low ({overall:.0f}/100) to recommend."
+            )
+            return "Avoid", reason
         if overall >= float(ra.min_score_strong_buy) and in_zone and compat >= 60:
-            return "Strong Buy"
+            return "Strong Buy", (
+                f"High score ({overall:.0f}/100), price is in the buy zone, and it "
+                f"fits the current market regime well ({compat:.0f}/100 fit)."
+            )
         if overall >= float(ra.min_score_buy) and (in_zone or current < zone_hi):
-            return "Buy"
+            return "Buy", (
+                f"Solid score ({overall:.0f}/100) and the price is at or below a "
+                f"reasonable entry level."
+            )
         if overall >= 60 and rec.rec_type in ("accumulate", "long term"):
-            return "Accumulate"
+            return "Accumulate", (
+                f"Decent score ({overall:.0f}/100) for a {rec.rec_type} call — suited "
+                f"to buying in gradually rather than all at once."
+            )
         if overall >= 60 and not in_zone and current > zone_hi:
-            return "Wait for Pullback"
-        return "Watchlist"
+            return "Wait for Pullback", (
+                f"Decent score ({overall:.0f}/100) but price has moved above a "
+                f"sensible entry zone — wait for a dip."
+            )
+        return "Watchlist", (
+            f"Score ({overall:.0f}/100) isn't strong enough yet to act, but "
+            f"keep an eye on it."
+        )
 
     # ------------------------------------------------------------- portfolio ---
 
@@ -553,6 +647,24 @@ class RecommendationAnalyzer:
                 ],
             },
         }
+
+
+_HORIZON_UNIT_DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
+
+
+def _parse_horizon_days(text: str | None) -> int | None:
+    """Extract a shelf-life day count from a free-form horizon string like
+    '3 to 6 Months' or '9-12 Months' — takes the upper bound of any range
+    given, since that's the source's own outer estimate for the call to play
+    out. Returns None when unparseable (no number/unit found), so the caller
+    falls back to the generic per-rec_type shelf life."""
+    if not text:
+        return None
+    nums = [int(n) for n in re.findall(r"\d+", str(text))]
+    unit_match = re.search(r"day|week|month|year", str(text), re.IGNORECASE)
+    if not nums or not unit_match:
+        return None
+    return max(nums) * _HORIZON_UNIT_DAYS[unit_match.group(0).lower()]
 
 
 def _quarterly_language(qf: dict | None) -> dict | None:
