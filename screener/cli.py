@@ -734,6 +734,8 @@ def cmd_backtest(args) -> int:
         "max_drawdown_pct",
         "sharpe",
         "sortino",
+        "permutation_p_value",
+        "significance_note",
         "profit_factor",
         "expectancy_pct",
         "expectancy_post_tax_pct",

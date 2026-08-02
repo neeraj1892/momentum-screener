@@ -8,6 +8,7 @@ from free sources, so fundamental weight is redistributed pro-rata).
 Exits: stop loss, target, or max holding period — whichever comes first,
 evaluated on daily closes (gap-through handled at the traded price).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -40,12 +41,20 @@ class Trade:
 
     @property
     def holding_days(self) -> int:
-        return int((self.exit_date - self.entry_date).days) if self.exit_date is not None else 0
+        return (
+            int((self.exit_date - self.entry_date).days)
+            if self.exit_date is not None
+            else 0
+        )
 
 
-def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
-                 cfg: Config, start: str | None = None,
-                 end: str | None = None) -> dict:
+def run_backtest(
+    histories: dict[str, pd.DataFrame],
+    benchmark: pd.DataFrame,
+    cfg: Config,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict:
     """Backtest over dict of symbol -> full OHLCV history."""
     bt = cfg.backtest
     positions: dict[str, Trade] = {}
@@ -55,9 +64,12 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
 
     # Regime gate: momentum entries only while benchmark is above its 200 EMA.
     from ..indicators.engine import ema as _ema
-    regime_ok = (benchmark["close"] > _ema(benchmark["close"], 200)) \
-        if bool(getattr(cfg, "regime", None) and cfg.regime.enabled) \
+
+    regime_ok = (
+        (benchmark["close"] > _ema(benchmark["close"], 200))
+        if bool(getattr(cfg, "regime", None) and cfg.regime.enabled)
         else pd.Series(True, index=benchmark.index)
+    )
 
     exit_mode = str(bt.get("exit_mode", "fixed") or "fixed")
     trail_mult = float(bt.get("trail_atr_mult", 2.5) or 2.5)
@@ -65,6 +77,7 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
     atr_map = {}
     if exit_mode == "trail":
         from ..indicators.engine import atr as _atr_fn
+
         atr_map = {sym: _atr_fn(df, 14) for sym, df in histories.items()}
 
     all_dates = benchmark.index
@@ -89,19 +102,25 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
 
             if exit_mode == "trail":
                 # Let winners run: highest close minus a fixed ATR multiple.
-                hw = max(getattr(trade, "high_water", trade.entry),
-                         float(row["close"]))
+                hw = max(getattr(trade, "high_water", trade.entry), float(row["close"]))
                 trade.high_water = hw
                 entry_atr = getattr(trade, "entry_atr", 0.0)
                 base_stop = trade.entry * (1 - float(bt.stop_pct) / 100)
                 # Optional pyramid: add 0.5x at +1R, stop to breakeven.
-                if pyramid and not getattr(trade, "pyramided", False) and \
-                   float(row["close"]) >= trade.entry * (1 + float(bt.stop_pct) / 100):
+                if (
+                    pyramid
+                    and not getattr(trade, "pyramided", False)
+                    and float(row["close"])
+                    >= trade.entry * (1 + float(bt.stop_pct) / 100)
+                ):
                     trade.pyramided = True
                     trade.add_entry = float(row["close"]) * (1 + cost)
-                    trade.floor_stop = trade.entry      # breakeven floor
-                stop_level = max(base_stop, hw - trail_mult * entry_atr,
-                                 getattr(trade, "floor_stop", 0.0))
+                    trade.floor_stop = trade.entry  # breakeven floor
+                stop_level = max(
+                    base_stop,
+                    hw - trail_mult * entry_atr,
+                    getattr(trade, "floor_stop", 0.0),
+                )
                 if row["low"] <= stop_level:
                     exit_price = min(stop_level, row["open"])
                     reason = "trail_stop"
@@ -131,9 +150,11 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
                 del positions[sym]
 
         # ---- periodic re-scan for new entries ---------------------------
-        if day_count % int(bt.rebalance_every_days) == 0 and \
-           len(positions) < int(bt.positions) and \
-           bool(regime_ok.get(today, True)):
+        if (
+            day_count % int(bt.rebalance_every_days) == 0
+            and len(positions) < int(bt.positions)
+            and bool(regime_ok.get(today, True))
+        ):
             scores = []
             bench_slice = benchmark.loc[:today]
             for sym, df in histories.items():
@@ -159,14 +180,17 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
                 df_sym = histories[sym]
                 idx = df_sym.index.get_loc(today)
                 if idx + 1 >= len(df_sym):
-                    continue                      # no next session to fill in
+                    continue  # no next session to fill in
                 entry_date = df_sym.index[idx + 1]
                 entry = float(df_sym.iloc[idx + 1]["open"]) * (1 + cost)
                 trade = Trade(sym, entry_date, entry)
                 if exit_mode == "trail":
                     atr_s = atr_map[sym]
-                    trade.entry_atr = float(atr_s.loc[:today].iloc[-1]) \
-                        if len(atr_s.loc[:today]) else 0.0
+                    trade.entry_atr = (
+                        float(atr_s.loc[:today].iloc[-1])
+                        if len(atr_s.loc[:today])
+                        else 0.0
+                    )
                 positions[sym] = trade
 
         # ---- mark equity -------------------------------------------------
@@ -182,9 +206,12 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
         day_count += 1
 
     metrics = compute_metrics(
-        closed, pd.Series(equity[1:], index=all_dates[:len(equity) - 1]),
-        stcg_tax_pct=float(bt.get("stcg_tax_pct", 0.0) or 0.0))
+        closed,
+        pd.Series(equity[1:], index=all_dates[: len(equity) - 1]),
+        stcg_tax_pct=float(bt.get("stcg_tax_pct", 0.0) or 0.0),
+    )
     from ..core.utils import config_fingerprint
+
     metrics["assumptions"] = {
         "config_hash": config_fingerprint(cfg),
         "entry_fill": "next session open after signal close",
@@ -196,19 +223,76 @@ def run_backtest(histories: dict[str, pd.DataFrame], benchmark: pd.DataFrame,
             "history simulated on the CURRENT constituent list — delisted and "
             "demoted stocks are absent, so results are likely flattered. Add "
             "dated lists under data/universe_history/ for point-in-time "
-            "universes."),
+            "universes."
+        ),
     }
     return metrics
 
 
-def compute_metrics(trades: list[Trade], equity: pd.Series,
-                    stcg_tax_pct: float = 0.0) -> dict:
+def permutation_test(rets: np.ndarray, n_trials: int = 2000, seed: int = 42) -> dict:
+    """Is the mean trade return distinguishable from random long/short luck?
+    Null hypothesis: each trade's return could just as easily have been a
+    win or a loss of the same magnitude — no real directional edge. Flips
+    the sign of each trade's return at random many times and asks how often
+    that produces a mean return at least as good as what we actually saw.
+    """
+    if len(rets) < 2:
+        return {
+            "p_value": None,
+            "observed_mean_pct": None,
+            "n_trials": n_trials,
+            "note": "too few trades for a meaningful test",
+        }
+    observed_mean = float(rets.mean())
+    rng = np.random.default_rng(seed)
+    signs = rng.choice([-1, 1], size=(n_trials, len(rets)))
+    perm_means = (signs * rets).mean(axis=1)
+    p_value = float((perm_means >= observed_mean).mean())
+    return {
+        "p_value": round(p_value, 4),
+        "observed_mean_pct": round(observed_mean, 4),
+        "n_trials": n_trials,
+    }
+
+
+def bootstrap_ci(
+    rets: np.ndarray, n_trials: int = 2000, seed: int = 42, ci: float = 0.95
+) -> dict:
+    """95% (or `ci`) confidence interval on the mean trade return, via
+    resampling trades with replacement — how much would this estimate
+    wobble with a different sample of trades from the same edge?
+    """
+    if len(rets) < 2:
+        return {
+            "low": None,
+            "high": None,
+            "n_trials": n_trials,
+            "note": "too few trades for a meaningful test",
+        }
+    rng = np.random.default_rng(seed)
+    boot_means = rng.choice(rets, size=(n_trials, len(rets)), replace=True).mean(axis=1)
+    alpha = (1 - ci) / 2
+    low, high = np.quantile(boot_means, [alpha, 1 - alpha])
+    return {
+        "low": round(float(low), 4),
+        "high": round(float(high), 4),
+        "n_trials": n_trials,
+    }
+
+
+def compute_metrics(
+    trades: list[Trade], equity: pd.Series, stcg_tax_pct: float = 0.0
+) -> dict:
     rets = np.array([t.ret_pct for t in trades])
     wins, losses = rets[rets > 0], rets[rets <= 0]
     daily = equity.pct_change().dropna()
 
     years = max(len(equity) / 252, 1e-9)
-    cagr = (equity.iloc[-1] / equity.iloc[0]) ** (1 / years) - 1 if len(equity) > 1 else 0.0
+    cagr = (
+        (equity.iloc[-1] / equity.iloc[0]) ** (1 / years) - 1
+        if len(equity) > 1
+        else 0.0
+    )
     running_max = equity.cummax()
     max_dd = float((equity / running_max - 1).min() * 100) if len(equity) else 0.0
     downside = daily[daily < 0]
@@ -219,14 +303,30 @@ def compute_metrics(trades: list[Trade], equity: pd.Series,
     gross_win = float(wins.sum()) if len(wins) else 0.0
     gross_loss = float(-losses.sum()) if len(losses) else 0.0
 
-    monthly = (equity.resample("ME").last().pct_change(fill_method=None)
-               .dropna() * 100) if len(equity) > 21 else pd.Series(dtype=float)
+    monthly = (
+        (equity.resample("ME").last().pct_change(fill_method=None).dropna() * 100)
+        if len(equity) > 21
+        else pd.Series(dtype=float)
+    )
 
     # Friction honesty: STCG applies to net realized gains (losses offset).
     net_total = float(rets.sum()) if len(rets) else 0.0
     tax = max(net_total, 0.0) * stcg_tax_pct / 100
     post_tax_total = net_total - tax
     post_tax_expectancy = post_tax_total / len(rets) if len(rets) else 0.0
+
+    perm = permutation_test(rets)
+    boot = bootstrap_ci(rets)
+    if perm["p_value"] is None:
+        significance_note = (
+            f"too few trades ({len(rets)}) for a meaningful significance check"
+        )
+    elif perm["p_value"] < 0.05:
+        significance_note = f"unlikely to be random noise (p={perm['p_value']})"
+    else:
+        significance_note = (
+            f"not statistically distinguishable from random (p={perm['p_value']})"
+        )
 
     return {
         "expectancy_post_tax_pct": round(post_tax_expectancy, 2),
@@ -238,20 +338,43 @@ def compute_metrics(trades: list[Trade], equity: pd.Series,
         "avg_gain_pct": round(avg_gain, 2),
         "avg_loss_pct": round(avg_loss, 2),
         "max_drawdown_pct": round(max_dd, 2),
-        "sharpe": round(float(daily.mean() / daily.std(ddof=1) * np.sqrt(252)), 2)
-                  if len(daily) > 1 and daily.std(ddof=1) else 0.0,
-        "sortino": round(float(daily.mean() / downside.std(ddof=1) * np.sqrt(252)), 2)
-                   if len(downside) > 1 and downside.std(ddof=1) else 0.0,
-        "profit_factor": round(gross_win / gross_loss, 2) if gross_loss else float("inf"),
+        "sharpe": (
+            round(float(daily.mean() / daily.std(ddof=1) * np.sqrt(252)), 2)
+            if len(daily) > 1 and daily.std(ddof=1)
+            else 0.0
+        ),
+        "sortino": (
+            round(float(daily.mean() / downside.std(ddof=1) * np.sqrt(252)), 2)
+            if len(downside) > 1 and downside.std(ddof=1)
+            else 0.0
+        ),
+        "profit_factor": (
+            round(gross_win / gross_loss, 2) if gross_loss else float("inf")
+        ),
         "expectancy_pct": round(float(rets.mean()), 2) if len(rets) else 0.0,
-        "avg_holding_days": round(float(np.mean([t.holding_days for t in trades])), 1)
-                            if trades else 0.0,
+        "avg_holding_days": (
+            round(float(np.mean([t.holding_days for t in trades])), 1)
+            if trades
+            else 0.0
+        ),
+        "permutation_p_value": perm["p_value"],
+        "permutation_significant": (
+            None if perm["p_value"] is None else perm["p_value"] < 0.05
+        ),
+        "bootstrap_mean_return_low_pct": boot["low"],
+        "bootstrap_mean_return_high_pct": boot["high"],
+        "significance_note": significance_note,
         "monthly_returns_pct": {str(k.date()): round(v, 2) for k, v in monthly.items()},
         "trade_log": [
-            {"symbol": t.symbol, "entry_date": str(t.entry_date.date()),
-             "entry": round(t.entry, 2), "exit_date": str(t.exit_date.date()),
-             "exit": round(t.exit, 2), "return_pct": round(t.ret_pct, 2),
-             "reason": t.reason}
+            {
+                "symbol": t.symbol,
+                "entry_date": str(t.entry_date.date()),
+                "entry": round(t.entry, 2),
+                "exit_date": str(t.exit_date.date()),
+                "exit": round(t.exit, 2),
+                "return_pct": round(t.ret_pct, 2),
+                "reason": t.reason,
+            }
             for t in trades
         ],
     }

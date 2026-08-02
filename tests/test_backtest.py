@@ -1,7 +1,13 @@
 import numpy as np
 import pandas as pd
 
-from screener.backtest.engine import Trade, compute_metrics, run_backtest
+from screener.backtest.engine import (
+    Trade,
+    bootstrap_ci,
+    compute_metrics,
+    permutation_test,
+    run_backtest,
+)
 from tests.conftest import make_downtrend, make_ohlcv, make_uptrend
 
 
@@ -11,10 +17,14 @@ def _trade(sym, entry, exit_, days=10, reason="target"):
 
 
 def test_metrics_math():
-    trades = [_trade("A", 100, 108), _trade("B", 100, 96, reason="stop"),
-              _trade("C", 100, 105)]
-    equity = pd.Series(np.linspace(1.0, 1.1, 300),
-                       index=pd.bdate_range("2025-01-01", periods=300))
+    trades = [
+        _trade("A", 100, 108),
+        _trade("B", 100, 96, reason="stop"),
+        _trade("C", 100, 105),
+    ]
+    equity = pd.Series(
+        np.linspace(1.0, 1.1, 300), index=pd.bdate_range("2025-01-01", periods=300)
+    )
     m = compute_metrics(trades, equity)
     assert m["trades"] == 3
     assert m["win_rate_pct"] == round(2 / 3 * 100, 1)
@@ -23,6 +33,37 @@ def test_metrics_math():
     assert m["profit_factor"] == round(13 / 4, 2)
     assert m["expectancy_pct"] == round((8 - 4 + 5) / 3, 2)
     assert m["max_drawdown_pct"] <= 0
+    assert "permutation_p_value" in m
+    assert "permutation_significant" in m
+    assert "bootstrap_mean_return_low_pct" in m
+    assert "bootstrap_mean_return_high_pct" in m
+    assert "significance_note" in m
+
+
+def test_permutation_test_and_bootstrap_ci_deterministic():
+    rets = np.array([8.0, -4.0, 5.0, -2.0, 6.0])
+    p1 = permutation_test(rets)
+    p2 = permutation_test(rets)
+    assert p1 == p2
+    b1 = bootstrap_ci(rets)
+    b2 = bootstrap_ci(rets)
+    assert b1 == b2
+
+
+def test_permutation_test_detects_real_edge():
+    rets = np.array([8.0, 6.0, 7.0, 9.0, 5.0])
+    p = permutation_test(rets)
+    assert p["p_value"] < 0.1
+
+
+def test_permutation_test_and_bootstrap_ci_degenerate():
+    for rets in (np.array([]), np.array([5.0])):
+        p = permutation_test(rets)
+        assert p["p_value"] is None
+        assert "too few trades" in p["note"]
+        b = bootstrap_ci(rets)
+        assert b["low"] is None and b["high"] is None
+        assert "too few trades" in b["note"]
 
 
 def test_backtest_runs_and_trades_uptrends(cfg):
@@ -39,8 +80,10 @@ def test_backtest_runs_and_trades_uptrends(cfg):
 
 
 def test_backtest_deterministic(cfg):
-    histories = {"UPA": make_uptrend(days=450, seed=201),
-                 "UPB": make_uptrend(days=450, seed=202)}
+    histories = {
+        "UPA": make_uptrend(days=450, seed=201),
+        "UPB": make_uptrend(days=450, seed=202),
+    }
     bench = make_ohlcv(days=450, seed=203)
     m1 = run_backtest(histories, bench, cfg)
     m2 = run_backtest({k: v.copy() for k, v in histories.items()}, bench.copy(), cfg)
