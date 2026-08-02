@@ -85,7 +85,6 @@ reco_analyzer:
   min_score_strong_buy: 80
   shortlist_size: 5
   max_age_days:                  # recommendation shelf life by type
-    intraday: 5
     swing: 30
     buy: 90
     accumulate: 120

@@ -88,7 +88,7 @@ identical quantitative standards for every source.</div>
   <select id="f-type">
     <option value="buy">Buy</option><option value="accumulate">Accumulate</option>
     <option value="hold">Hold</option><option value="swing">Swing</option>
-    <option value="long term">Long Term</option><option value="intraday">Intraday</option>
+    <option value="long term">Long Term</option>
   </select>
   <input id="f-entry" type="number" step="0.01" placeholder="entry *" required>
   <input id="f-target" type="number" step="0.01" placeholder="target">
@@ -114,7 +114,7 @@ identical quantitative standards for every source.</div>
 const $ = id => document.getElementById(id);
 const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
 let STATE = null, LAST = null, sortKey = 'rank', sortAsc = true;
-let FILTERS = { symbol:'', score:'', expret:'', current:'', dist:'', target:'', stopLoss:'', rr:'', ageDays:'', health:'', verdict:'' };
+let FILTERS = { symbol:'', score:'', expret:'', current:'', dist:'', target:'', stopLoss:'', rr:'', ageDays:'', horizon:'', health:'', verdict:'' };
 
 const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'n',
   'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
@@ -154,6 +154,7 @@ const FILTER_UI = {
   current: () => numFilter('current'), dist: () => numFilter('dist'),
   target: () => numFilter('target'), stopLoss: () => numFilter('stopLoss'),
   rr: () => numFilter('rr'), ageDays: () => numFilter('ageDays'),
+  horizon: () => `<input type="text" placeholder="search…" value="${FILTERS.horizon}" style="width:100%" onchange="FILTERS.horizon=this.value; render(STATE)">`,
   health: () => `<select style="width:100%" onchange="FILTERS.health=this.value; render(STATE)">
     <option value="">All</option>${Object.keys(HEALTH_CLASS).map(k=>`<option value="${k}" ${FILTERS.health===k?'selected':''}>${gloss('health',k)}</option>`).join('')}</select>`,
   verdict: () => `<select style="width:100%" onchange="FILTERS.verdict=this.value; render(STATE)">
@@ -265,7 +266,8 @@ function render(s) {
         target: r?r.entry_validation.target:null,
         stopLoss: r?r.entry_validation.stop_loss:null,
         rr: r?r.entry_validation.reward_risk:null,
-        ageDays: r?r.timeline.age_days:null};
+        ageDays: r?r.timeline.age_days:null,
+        horizon: (rec.metadata && rec.metadata.horizon) || null};
     });
     rows = rows.filter(x =>
       (!FILTERS.symbol || x.symbol.toLowerCase().includes(FILTERS.symbol.toLowerCase())) &&
@@ -278,7 +280,8 @@ function render(s) {
       (!FILTERS.target || (x.target!=null && x.target >= +FILTERS.target)) &&
       (!FILTERS.stopLoss || (x.stopLoss!=null && x.stopLoss >= +FILTERS.stopLoss)) &&
       (!FILTERS.rr || (x.rr!=null && x.rr >= +FILTERS.rr)) &&
-      (!FILTERS.ageDays || (x.ageDays!=null && x.ageDays >= +FILTERS.ageDays))
+      (!FILTERS.ageDays || (x.ageDays!=null && x.ageDays >= +FILTERS.ageDays)) &&
+      (!FILTERS.horizon || (x.horizon||'').toLowerCase().includes(FILTERS.horizon.toLowerCase()))
     );
     rows.sort((a,b)=>{
       const va=a[sortKey], vb=b[sortKey];
@@ -288,7 +291,7 @@ function render(s) {
     const cols = [['rank','#'],['symbol','Stock'],['score','Score'],
       ['expret','Potential upside %'],['current','Price now'],['dist','vs your entry %'],
       ['target','Target ₹'],['stopLoss','Stop-loss ₹'],['rr','Reward : Risk'],['ageDays','Since call'],
-      ['health','Status'],['verdict','What to do']];
+      ['horizon','Timeline'],['health','Status'],['verdict','What to do']];
     const COL_HELP = {
       expret: 'Expected percentage return if the target is hit',
       dist: 'Percentage change from the original entry price',
@@ -296,6 +299,7 @@ function render(s) {
       stopLoss: 'Price below which the call is considered wrong — exit here to cap the loss',
       rr: 'For every ₹1 risked, how many rupees of potential gain — higher is better',
       ageDays: 'Days since this recommendation was made',
+      horizon: 'Timeframe the source gave for this call to play out — these are swing-style calls, never intraday',
     };
     let h = '<table><tr>' + cols.map(([k,l])=>`<th onclick="sortBy('${k}')"${COL_HELP[k]?` title="${COL_HELP[k]}"`:''}>${l}${sortKey===k?(sortAsc?' ▲':' ▼'):''}</th>`).join('') + '<th></th></tr>';
     h += '<tr class="filters">' + cols.map(([k])=>`<th>${FILTER_UI[k]?FILTER_UI[k]():''}</th>`).join('') + '<th></th></tr>';
@@ -310,6 +314,7 @@ function render(s) {
         <td>${x.stopLoss==null?'—':'₹'+fmt(x.stopLoss)}</td>
         <td>${x.rr==null?'—':'1 : '+fmt(x.rr)}</td>
         <td>${x.ageDays==null?'—':x.ageDays+'d'}</td>
+        <td>${x.horizon?x.horizon:'<span class="reasons">not given by source</span>'}</td>
         <td><span class="badge ${HEALTH_CLASS[x.health]||'n'}" title="${badgeTitle(x.health,x.r)}">${gloss('health',x.health)}</span></td>
         <td><span class="badge ${VERDICT_CLASS[x.verdict]||'n'}" title="${badgeTitle(x.verdict,x.r)}">${gloss('verdict',x.verdict)}</span></td>
         <td><button class="del" onclick="delReco('${x.rec.id}')">✕</button></td>

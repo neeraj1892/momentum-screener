@@ -188,7 +188,7 @@ def test_target_hit_and_stop_hit(rcfg, repo):
 
 
 def test_expired_recommendation(rcfg, repo):
-    repo.add(_rec(rec_type="intraday", date="2026-06-01"))  # 5-day shelf life
+    repo.add(_rec(rec_type="swing", date="2026-06-01"))  # 30-day shelf life
     report = _analyze(rcfg, repo)
     assert report["results"][0]["health"] == "Expired"
     assert report["results"][0]["verdict"] == "Expired"

@@ -5,29 +5,39 @@ after-the-fact analytics, but the analysis engine never reads it when
 scoring. Every recommendation is normalized to this schema regardless of
 import format.
 """
+
 from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
 
-REC_TYPES = ("buy", "accumulate", "hold", "swing", "long term", "intraday")
+REC_TYPES = ("buy", "accumulate", "hold", "swing", "long term")
 
 # Which strategy style each recommendation type implies (for regime fit).
 TYPE_STYLE = {
-    "buy": "momentum", "swing": "momentum", "intraday": "momentum",
-    "accumulate": "value", "long term": "value", "hold": "neutral",
+    "buy": "momentum",
+    "swing": "momentum",
+    "accumulate": "value",
+    "long term": "value",
+    "hold": "neutral",
 }
 
 
 def normalize_type(raw: str) -> str:
     t = re.sub(r"[_\-]+", " ", str(raw or "").strip().lower())
     t = re.sub(r"\s+", " ", t)
-    aliases = {"longterm": "long term", "lt": "long term", "positional": "swing",
-               "strong buy": "buy", "add": "accumulate"}
+    aliases = {
+        "longterm": "long term",
+        "lt": "long term",
+        "positional": "swing",
+        "strong buy": "buy",
+        "add": "accumulate",
+    }
     t = aliases.get(t, t)
     if t not in REC_TYPES:
-        raise ValueError(f"Unknown recommendation type '{raw}' "
-                         f"(expected one of {REC_TYPES})")
+        raise ValueError(
+            f"Unknown recommendation type '{raw}' " f"(expected one of {REC_TYPES})"
+        )
     return t
 
 
@@ -40,23 +50,23 @@ def make_id(service: str, symbol: str, date: str) -> str:
 class Recommendation:
     service: str
     stock: str
-    symbol: str                 # NSE symbol, e.g. RELIANCE
-    date: str                   # YYYY-MM-DD
-    rec_type: str               # normalized member of REC_TYPES
+    symbol: str  # NSE symbol, e.g. RELIANCE
+    date: str  # YYYY-MM-DD
+    rec_type: str  # normalized member of REC_TYPES
     entry: float
     target: float | None = None
     stop_loss: float | None = None
     notes: str = ""
     id: str = ""
-    price_at_reco: float | None = None   # filled from market data
+    price_at_reco: float | None = None  # filled from market data
     history: list = field(default_factory=list)  # analysis snapshots
     # Trading-level provenance: {"entry": {"advisory": 1450.0,
     #   "system": {"value": 1435.0, "confidence": 91, "reason": ..,
     #              "method": ..}, "used": "advisory"}, "target": {...}, ...}
     # Advisory values are never overwritten; `used` selects tracking values.
     levels: dict = field(default_factory=dict)
-    metadata: dict = field(default_factory=dict)   # unknown import columns
-    import_status: str = ""                        # VALID / PARTIAL / ...
+    metadata: dict = field(default_factory=dict)  # unknown import columns
+    import_status: str = ""  # VALID / PARTIAL / ...
     import_warnings: list = field(default_factory=list)
 
     def __post_init__(self):
@@ -64,7 +74,9 @@ class Recommendation:
         self.rec_type = normalize_type(self.rec_type)
         self.entry = float(self.entry)
         self.target = float(self.target) if self.target not in (None, "") else None
-        self.stop_loss = float(self.stop_loss) if self.stop_loss not in (None, "") else None
+        self.stop_loss = (
+            float(self.stop_loss) if self.stop_loss not in (None, "") else None
+        )
         if not self.id:
             self.id = make_id(self.service, self.symbol, self.date)
 
@@ -79,8 +91,14 @@ _COLUMN_ALIASES = {
     "symbol": {"symbol", "nse symbol", "ticker", "nse", "scrip"},
     "date": {"date", "recommendation date", "reco date", "issued"},
     "rec_type": {"type", "recommendation type", "reco type", "call", "action"},
-    "entry": {"entry", "suggested entry", "buy price", "entry price", "cmp",
-              "recommended entry"},
+    "entry": {
+        "entry",
+        "suggested entry",
+        "buy price",
+        "entry price",
+        "cmp",
+        "recommended entry",
+    },
     "target": {"target", "suggested target", "target price", "t1", "target 1", "sell"},
     "stop_loss": {"stop", "stop loss", "stoploss", "sl", "suggested stop loss"},
     "notes": {"notes", "note", "comment", "remarks", "rationale"},
