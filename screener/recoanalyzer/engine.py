@@ -21,6 +21,7 @@ from ..data.providers import build_provider_stack
 from ..data.universe import load_constituents
 from ..filters.risk import risk_quality_score, risk_vetoes
 from ..filters.trend import trend_score
+from ..fundamentals.engine import fundamental_score
 from ..scoring.scorer import momentum_score, relative_strength_score, volume_score
 from .models import TYPE_STYLE, Recommendation
 from .repository import RecommendationRepository
@@ -236,7 +237,24 @@ class RecommendationAnalyzer:
             snap, cfg, feats.get("sector_strength")
         )
         r_score, r_reasons = risk_quality_score(df, snap, cfg)
+
+        qr = None
+        if dims["analysis_quarterly_results"]["enabled"]:
+            qr = _quarterly_language(
+                self.stack.primary.get_quarterly_financials(rec.symbol)
+            )
+        e_score = _earnings_trend_score(qr)
+
         fq = feats.get("fundamental_quality")
+        if qr and qr.get("eps_yoy_pct") is not None:
+            # Prefer the quarterly filing's own EPS trend (already fetched
+            # above for the earnings component) over yfinance's separate
+            # .info earningsGrowth field, which for several NSE names
+            # reports a materially different number for the same period.
+            fund = dict(self.stack.primary.get_fundamentals(rec.symbol))
+            fund["eps_growth"] = qr["eps_yoy_pct"] / 100
+            fq_score, fq_pos, fq_neg = fundamental_score(fund, industry, cfg)
+            fq = {"score": fq_score, "positives": fq_pos, "concerns": fq_neg}
         f_score = fq["score"] if fq else 50.0
         sector_rs = feats.get("sector_strength")
         s_score = _clamp(60 + sector_rs * 5) if sector_rs is not None else 50.0
@@ -251,13 +269,6 @@ class RecommendationAnalyzer:
             compat = _clamp(compat - 15)
         elif ctx.regime["vol_regime"] == "Low Volatility" and style == "momentum":
             compat = _clamp(compat + 5)
-
-        qr = None
-        if dims["analysis_quarterly_results"]["enabled"]:
-            qr = _quarterly_language(
-                self.stack.primary.get_quarterly_financials(rec.symbol)
-            )
-        e_score = _earnings_trend_score(qr)
 
         w = {k: float(v) for k, v in ra.weights.as_dict().items()}
         components = {
@@ -722,7 +733,8 @@ def _quarterly_language(qf: dict | None) -> dict | None:
 
     revenue = find_row("total revenue", "revenue")
     profit = find_row("net income")
-    rev_yoy, profit_yoy = yoy(revenue), yoy(profit)
+    eps = find_row("diluted eps")
+    rev_yoy, profit_yoy, eps_yoy = yoy(revenue), yoy(profit), yoy(eps)
     if rev_yoy is None and profit_yoy is None:
         return None
 
@@ -742,6 +754,10 @@ def _quarterly_language(qf: dict | None) -> dict | None:
         "summary": "Latest quarter: " + ", ".join(parts) + ".",
         "revenue_yoy_pct": rev_yoy[0] if rev_yoy else None,
         "profit_yoy_pct": profit_yoy[0] if profit_yoy else None,
+        # Computed from the same quarterly filing, not yfinance's separate
+        # (and, for several NSE names, inconsistent) .info earningsGrowth
+        # field — used to correct the fundamentals component's EPS reading.
+        "eps_yoy_pct": eps_yoy[0] if eps_yoy else None,
     }
 
 
