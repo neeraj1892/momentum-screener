@@ -4,15 +4,16 @@ All functions take pandas Series/DataFrames and return Series aligned to
 the input index. Wilder-style smoothing is used for RSI/ATR/ADX to match
 standard charting platform values.
 """
+
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-
 # --------------------------------------------------------------------------
 # Moving averages / trend
 # --------------------------------------------------------------------------
+
 
 def ema(series: pd.Series, period: int) -> pd.Series:
     return series.ewm(span=period, adjust=False).mean()
@@ -26,6 +27,7 @@ def sma(series: pd.Series, period: int) -> pd.Series:
 # Momentum
 # --------------------------------------------------------------------------
 
+
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     delta = close.diff()
     gain = delta.clip(lower=0.0)
@@ -37,8 +39,9 @@ def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     return out.fillna(100.0).where(avg_loss.ne(0) | avg_gain.ne(0), 50.0)
 
 
-def macd(close: pd.Series, fast: int = 12, slow: int = 26,
-         signal: int = 9) -> pd.DataFrame:
+def macd(
+    close: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9
+) -> pd.DataFrame:
     line = ema(close, fast) - ema(close, slow)
     sig = line.ewm(span=signal, adjust=False).mean()
     return pd.DataFrame({"macd": line, "signal": sig, "hist": line - sig})
@@ -50,11 +53,14 @@ def roc(close: pd.Series, period: int = 20) -> pd.Series:
 
 def true_range(df: pd.DataFrame) -> pd.Series:
     prev_close = df["close"].shift()
-    return pd.concat([
-        df["high"] - df["low"],
-        (df["high"] - prev_close).abs(),
-        (df["low"] - prev_close).abs(),
-    ], axis=1).max(axis=1)
+    return pd.concat(
+        [
+            df["high"] - df["low"],
+            (df["high"] - prev_close).abs(),
+            (df["low"] - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
 
 
 def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -77,6 +83,7 @@ def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
 # Volume
 # --------------------------------------------------------------------------
 
+
 def obv(df: pd.DataFrame) -> pd.Series:
     direction = np.sign(df["close"].diff()).fillna(0.0)
     return (direction * df["volume"]).cumsum()
@@ -90,9 +97,31 @@ def relative_volume(df: pd.DataFrame, short: int = 5, long: int = 50) -> float:
     return float(v.tail(short).mean() / long_avg)
 
 
+def vwap_bands(df: pd.DataFrame, period: int = 20) -> pd.DataFrame:
+    """Rolling volume-weighted average price +/- 1 and 2 standard deviations
+    of the typical price around it, over `period` sessions. A daily-bar
+    substitute for session VWAP — we only have EOD bars, not intraday, so
+    this is a rolling window rather than a reset-each-day anchor."""
+    typical = (df["high"] + df["low"] + df["close"]) / 3
+    pv = typical * df["volume"]
+    vol_sum = df["volume"].rolling(period).sum()
+    vw = pv.rolling(period).sum() / vol_sum
+    std = (typical - vw).rolling(period).std(ddof=0)
+    return pd.DataFrame(
+        {
+            "vwap": vw,
+            "vwap_upper1": vw + std,
+            "vwap_lower1": vw - std,
+            "vwap_upper2": vw + 2 * std,
+            "vwap_lower2": vw - 2 * std,
+        }
+    )
+
+
 # --------------------------------------------------------------------------
 # Volatility / statistics
 # --------------------------------------------------------------------------
+
 
 def beta(close: pd.Series, benchmark_close: pd.Series, window: int = 252) -> float:
     r_s = close.pct_change().dropna()
@@ -121,8 +150,10 @@ def max_drawdown(close: pd.Series) -> float:
 # Relative strength vs benchmark
 # --------------------------------------------------------------------------
 
-def relative_strength(close: pd.Series, benchmark_close: pd.Series,
-                      period: int) -> float:
+
+def relative_strength(
+    close: pd.Series, benchmark_close: pd.Series, period: int
+) -> float:
     """Stock return minus benchmark return over `period` sessions (pct pts)."""
     joined = pd.concat([close, benchmark_close], axis=1, join="inner").dropna()
     if len(joined) <= period:
@@ -136,15 +167,16 @@ def relative_strength(close: pd.Series, benchmark_close: pd.Series,
 # Composite snapshot
 # --------------------------------------------------------------------------
 
-def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame,
-                     cfg) -> dict:
+
+def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame, cfg) -> dict:
     """Compute every indicator the screener needs, as scalar 'latest' values.
 
     Deterministic: same inputs -> same outputs.
     """
     close = df["close"]
-    m = macd(close, cfg.momentum.macd.fast, cfg.momentum.macd.slow,
-             cfg.momentum.macd.signal)
+    m = macd(
+        close, cfg.momentum.macd.fast, cfg.momentum.macd.slow, cfg.momentum.macd.signal
+    )
     atr_s = atr(df, cfg.volatility.atr_period)
     obv_s = obv(df)
     slope_days = cfg.volume.obv_slope_days
@@ -164,14 +196,23 @@ def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame,
         "atr": float(atr_s.iloc[-1]),
         "atr_pct": float(atr_s.iloc[-1] / close.iloc[-1] * 100),
         "rel_volume": relative_volume(df),
-        "obv_rising": bool(obv_s.iloc[-1] > obv_s.iloc[-slope_days - 1])
-                      if len(obv_s) > slope_days else False,
+        "obv_rising": (
+            bool(obv_s.iloc[-1] > obv_s.iloc[-slope_days - 1])
+            if len(obv_s) > slope_days
+            else False
+        ),
         "beta": beta(close, benchmark["close"]),
         "volatility_ann": annualized_volatility(close),
         "high_52w": float(close.tail(252).max()),
         "low_52w": float(close.tail(252).min()),
         "adtv_crore": float((close * df["volume"]).tail(20).mean() / 1e7),
     }
+    vw = vwap_bands(df, cfg.volume.vwap_period)
+    snap["vwap"] = float(vw["vwap"].iloc[-1])
+    snap["vwap_upper1"] = float(vw["vwap_upper1"].iloc[-1])
+    snap["vwap_lower1"] = float(vw["vwap_lower1"].iloc[-1])
+    snap["vwap_upper2"] = float(vw["vwap_upper2"].iloc[-1])
+    snap["vwap_lower2"] = float(vw["vwap_lower2"].iloc[-1])
     for p in list(cfg.momentum.rs_periods):
         snap[f"rs_{p}d"] = relative_strength(close, benchmark["close"], p)
     snap["ext_above_ema50_pct"] = (snap["close"] / snap["ema50"] - 1) * 100

@@ -57,6 +57,24 @@ def test_obv_rises_on_up_moves():
     assert obv.iloc[-1] > obv.iloc[50]
 
 
+def test_vwap_bands_ordering_and_shape():
+    df = make_ohlcv(daily_vol=0.01, seed=21)
+    bands = ind.vwap_bands(df, period=20)
+    tail = bands.dropna()
+    assert len(tail) > 0
+    assert (tail["vwap_lower2"] <= tail["vwap_lower1"]).all()
+    assert (tail["vwap_lower1"] <= tail["vwap"]).all()
+    assert (tail["vwap"] <= tail["vwap_upper1"]).all()
+    assert (tail["vwap_upper1"] <= tail["vwap_upper2"]).all()
+
+
+def test_vwap_bands_deterministic():
+    df = make_ohlcv(daily_vol=0.01, seed=22)
+    a = ind.vwap_bands(df, period=20)
+    b = ind.vwap_bands(df.copy(), period=20)
+    pd.testing.assert_frame_equal(a, b)
+
+
 def test_snapshot_deterministic(cfg, uptrend, benchmark):
     a = ind.compute_snapshot(uptrend, benchmark, cfg)
     b = ind.compute_snapshot(uptrend.copy(), benchmark.copy(), cfg)

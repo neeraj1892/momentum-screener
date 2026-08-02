@@ -163,6 +163,7 @@ volume:
   rel_volume_min: 1.2           # 5d avg vs 50d avg volume; 1.5 scores full marks
   rel_volume_full: 1.5
   obv_slope_days: 20            # OBV must be rising over this window
+  vwap_period: 20                # rolling window for VWAP +/- 1/2 sigma bands
 
 volatility:
   beta_max: 1.2                 # hard reject above

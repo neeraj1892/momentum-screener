@@ -18,6 +18,16 @@ favored mode in this bull fixture (mode is a ranking hint, not a filter).
 INFY/RELIANCE/WIPRO also pick up a value_veto rejection alongside their
 prior momentum-path rejection, since the value strategy now evaluates
 every symbol too.
+
+Updated 2026-08-03: volume_score() gained a 4th sub-score — price vs.
+rolling VWAP +/- 1/2 std-dev bands (screener/indicators/engine.py's
+vwap_bands(), adapted from evaluating an external repo's VWAP-band
+indicator). Both RELIANCE and WIPRO's healthy-uptrend fixtures trade
+persistently more than 2 std-dev above their 20-day VWAP (strong,
+sustained buying), landing in the "stretched but still bullish" bucket
+(score 70) rather than the top bucket (100) — a small, expected dip in
+their volume component and composite total. TCS (value strategy) is
+unaffected; it doesn't use volume_score.
 """
 
 import pytest
@@ -27,12 +37,12 @@ from tests.conftest import make_bull_benchmark, make_healthy_uptrend
 from tests.test_regime_value import ModeStub
 
 GOLDEN_RANKING = ["RELIANCE", "WIPRO", "TCS"]
-GOLDEN_SCORES = {"RELIANCE": 86.84, "WIPRO": 86.59, "TCS": 92.86}
+GOLDEN_SCORES = {"RELIANCE": 86.17, "WIPRO": 85.61, "TCS": 92.86}
 GOLDEN_COMPONENTS = {
     "RELIANCE": {
         "trend": 100.0,
         "momentum": 80.7,
-        "volume": 87.8,
+        "volume": 83.3,
         "relative_strength": 71.2,
         "fundamentals": 92.9,
         "risk": 79.2,
@@ -40,7 +50,7 @@ GOLDEN_COMPONENTS = {
     "WIPRO": {
         "trend": 100.0,
         "momentum": 88.4,
-        "volume": 96.2,
+        "volume": 89.7,
         "relative_strength": 50.3,
         "fundamentals": 92.9,
         "risk": 79.9,

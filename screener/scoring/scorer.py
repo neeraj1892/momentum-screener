@@ -102,6 +102,34 @@ def volume_score(df: pd.DataFrame, snapshot: dict, cfg) -> tuple[float, list[str
     else:
         parts.append(30)
 
+    # Price vs. rolling VWAP: above it means recent buyers have paid up
+    # (accumulation), below it means recent volume traded higher than now
+    # (distribution) — a volume-weighted signal, distinct from the
+    # price-only EMA-extension check (which already covers "too extended").
+    close = snapshot["close"]
+    period = int(v.vwap_period)
+    if close > snapshot["vwap_upper2"]:
+        parts.append(70)
+        reasons.append(
+            f"price is more than 2 standard deviations above its "
+            f"{period}-day volume-weighted average — strong buying pressure, "
+            f"though a bit stretched"
+        )
+    elif close >= snapshot["vwap"]:
+        parts.append(100)
+        reasons.append(
+            f"trading above its {period}-day volume-weighted average — "
+            f"buyers have been paying up"
+        )
+    elif close >= snapshot["vwap_lower1"]:
+        parts.append(55)
+    else:
+        parts.append(25)
+        reasons.append(
+            f"trading below its {period}-day volume-weighted average — "
+            f"recent volume has traded at higher prices, a sign of possible distribution"
+        )
+
     return sum(parts) / len(parts), reasons
 
 
