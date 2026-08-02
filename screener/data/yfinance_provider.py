@@ -158,11 +158,13 @@ def _read_cache(stem: Path, ttl: timedelta) -> pd.DataFrame | None:
             return pd.read_parquet(pq)
         except ImportError:
             pass
-        except Exception:
+        except Exception as exc:
             # Truncated/corrupt cache file (e.g. an interrupted write left a
             # 0-byte parquet) — treat as a cache miss so the caller re-fetches
             # instead of crashing; the next successful write overwrites it.
-            log.warning("Corrupt cache file %s, re-fetching", pq, exc_info=True)
+            # No exc_info: this is an expected, already-handled condition,
+            # not something a CLI user needs a stack trace to act on.
+            log.warning("Corrupt cache file %s (%s), re-fetching", pq, exc)
     if _fresh(pkl, ttl):
         return pd.read_pickle(pkl)
     return None
