@@ -21,3 +21,15 @@ def test_scan_returns_both_modes_favored_first():
     assert res.candidates[0]["mode"] == favored
     first_other = next(i for i, m in enumerate(modes) if m != favored)
     assert all(m == favored for m in modes[:first_other])
+
+
+def test_stage_buckets_never_double_count_a_symbol():
+    cfg = load_config(overrides={"universe": {"refresh_constituents": False}})
+    stub = ModeStub(make_bull_benchmark())
+    res = run_scan(stub, cfg, symbols=["RELIANCE", "WIPRO", "TCS", "INFY"])
+
+    seen: set[str] = set()
+    for bucket in res.stage_buckets.values():
+        symbols = [entry["symbol"] for entry in bucket]
+        assert not (seen & set(symbols)), "symbol double-counted across stages"
+        seen.update(symbols)

@@ -83,6 +83,48 @@ def make_downtrend(days: int = 400, seed: int = 9) -> pd.DataFrame:
     return make_ohlcv(days, daily_drift=-0.0015, daily_vol=0.016, seed=seed)
 
 
+def make_basing(days: int = 400, seed: int = 4) -> pd.DataFrame:
+    """Prior decline, now flat/choppy near the lows — Stage 1."""
+    rng = np.random.default_rng(seed)
+    decline = rng.normal(-0.0025, 0.012, days - 120)
+    base = rng.normal(0.0001, 0.006, 120)  # flat drift, low vol
+    rets = np.concatenate([decline, base])
+    close = 500 * np.exp(np.cumsum(rets))
+    idx = pd.bdate_range(end="2026-07-31", periods=days)
+    spread = np.abs(rng.normal(0.005, 0.002, days))
+    return pd.DataFrame(
+        {
+            "open": np.concatenate([[500], close[:-1]]),
+            "high": close * (1 + spread),
+            "low": close * (1 - spread),
+            "close": close,
+            "volume": 1_000_000 * np.exp(rng.normal(0, 0.3, days)),
+        },
+        index=idx,
+    )
+
+
+def make_topping(days: int = 400, seed: int = 1) -> pd.DataFrame:
+    """Prior uptrend, now flat/choppy near the highs — Stage 3."""
+    rng = np.random.default_rng(seed)
+    up = rng.normal(0.0016, 0.010, days - 100)
+    top = rng.normal(0.0000, 0.007, 100)  # stalling at highs
+    rets = np.concatenate([up, top])
+    close = 500 * np.exp(np.cumsum(rets))
+    idx = pd.bdate_range(end="2026-07-31", periods=days)
+    spread = np.abs(rng.normal(0.005, 0.002, days))
+    return pd.DataFrame(
+        {
+            "open": np.concatenate([[500], close[:-1]]),
+            "high": close * (1 + spread),
+            "low": close * (1 - spread),
+            "close": close,
+            "volume": 1_000_000 * np.exp(rng.normal(0, 0.3, days)),
+        },
+        index=idx,
+    )
+
+
 def make_value_setup(
     days_up: int = 250, days_down: int = 100, days_stab: int = 60, seed: int = 25
 ) -> pd.DataFrame:
