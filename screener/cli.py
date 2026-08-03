@@ -153,6 +153,45 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def cmd_stage(args) -> int:
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
+
+    from .stage import STAGE_LABELS
+
+    for stage_num in (
+        2,
+        1,
+        3,
+        4,
+    ):  # advancing first (actionable), then watchlist, then caution
+        picks = sorted(
+            result.stage_buckets.get(stage_num, []),
+            key=lambda e: e["sma150_slope_pct"],
+            reverse=True,
+        )
+        print(
+            f"\n{'=' * 70}\n{STAGE_LABELS[stage_num]}  ({len(picks)} symbols)\n{'=' * 70}"
+        )
+        pb = picks[0]["playbook"] if picks else None
+        if pb:
+            print(f"Entry    : {pb['entry']}")
+            print(f"Exit     : {pb['exit']}")
+            print(f"Timeline : {pb['timeline']}")
+        for p in picks[: int(args.top)]:
+            print(f"\n  {p['symbol']:<12} {p['name']:<30} [{p['industry']}]")
+            print(f"    150d MA Rs {p['sma150']}  slope {p['sma150_slope_pct']:+.2f}%")
+            print("    " + "; ".join(p["reasons"]))
+            if p.get("momentum_trade_plan"):
+                plan = p["momentum_trade_plan"]
+                print(
+                    f"    Momentum trade plan: buy {plan['buy_zone']}, "
+                    f"stop {plan['stop_loss']}, targets {plan['target_1']}/{plan['target_2']}"
+                )
+    return 0
+
+
 def cmd_analyze(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
@@ -778,6 +817,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--show-rejections", action="store_true")
     s.add_argument("--regime", help="override the automatically detected market regime")
     s.set_defaults(func=cmd_scan)
+
+    sg = sub.add_parser(
+        "stage", help="stage analysis (Weinstein): picks grouped by chart stage 1-4"
+    )
+    sg.add_argument("--symbols", nargs="*", help="restrict to these symbols")
+    sg.add_argument(
+        "--regime", help="override the automatically detected market regime"
+    )
+    sg.add_argument("--top", type=int, default=10, help="max symbols printed per stage")
+    sg.set_defaults(func=cmd_stage)
 
     a = sub.add_parser("analyze", help="deep dive on one symbol (no gates)")
     a.add_argument("symbol")
