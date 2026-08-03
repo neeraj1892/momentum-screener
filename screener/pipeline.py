@@ -49,6 +49,7 @@ class ScanResult:
     detected_regime: dict | None = None
     regime_overridden: bool = False
     sector_rs: dict = field(default_factory=dict)
+    stage_buckets: dict[int, list[dict]] = field(default_factory=dict)
 
     def top_picks(self, n: int = 2) -> list[dict]:
         return self.candidates[:n]
@@ -244,6 +245,16 @@ def run_scan(
                 features = engine.compute_symbol(sym, df, ctx, industry=industry)
                 features["name"] = name
                 features_by_symbol[sym] = features
+                stage = features.get("stage")
+                if stage:
+                    result.stage_buckets.setdefault(stage["stage"], []).append(
+                        {
+                            "symbol": sym,
+                            "name": name,
+                            "industry": industry,
+                            **stage,
+                        }
+                    )
             except Exception as exc:
                 log.warning("Failed to analyze %s: %s", sym, exc)
                 result.errors.append({"symbol": sym, "error": repr(exc)})
@@ -288,6 +299,15 @@ def run_scan(
             combined.extend(
                 RankingService.rank_candidates(candidates_by_mode[m])[:top_n]
             )
+
+        momentum_by_symbol = {
+            c["symbol"]: c for c in candidates_by_mode.get("momentum", [])
+        }
+        for entry in result.stage_buckets.get(2, []):
+            m = momentum_by_symbol.get(entry["symbol"])
+            if m:
+                entry["momentum_trade_plan"] = m["trade_plan"]
+
         result.candidates = combined
 
     from .scoring.services import ExplainabilityService, RankingService
