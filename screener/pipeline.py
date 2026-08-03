@@ -11,7 +11,7 @@ Ranking is deterministic; the same inputs always give the same two picks.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import pandas as pd
 
@@ -50,6 +50,7 @@ class ScanResult:
     regime_overridden: bool = False
     sector_rs: dict = field(default_factory=dict)
     stage_buckets: dict[int, list[dict]] = field(default_factory=dict)
+    narrative_index: dict[str, dict] = field(default_factory=dict)
 
     def top_picks(self, n: int = 2) -> list[dict]:
         return self.candidates[:n]
@@ -255,6 +256,9 @@ def run_scan(
                             **stage,
                         }
                     )
+                narrative = features.get("narrative")
+                if narrative:
+                    result.narrative_index[sym] = asdict(narrative)
             except Exception as exc:
                 log.warning("Failed to analyze %s: %s", sym, exc)
                 result.errors.append({"symbol": sym, "error": repr(exc)})

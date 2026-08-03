@@ -47,6 +47,33 @@
   .alert-row td { font-size:12px; }
   .del { background:transparent; border:0; color:var(--red); cursor:pointer; font-size:15px; padding:0 4px; }
   #status { font-size:12px; color:var(--dim); align-self:center; }
+  .legend { background:var(--card); border-radius:10px; padding:10px 16px; margin-bottom:12px; font-size:12px; color:var(--dim); line-height:1.6; }
+  .legend b { color:var(--text); }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .controls input[type=text] { width:220px; }
+  .controls select { background:var(--card); border:1px solid var(--line); color:var(--text);
+                      padding:7px 10px; border-radius:8px; font-size:13px; }
+  th.sortable { cursor:pointer; user-select:none; }
+  th.sortable:hover { color:var(--text); }
+  .sort-arrow { font-size:9px; }
+  th[title] { border-bottom: 1px dotted var(--dim); cursor: help; }
+  th.sortable[title] { cursor: pointer; }
+  .playbook b { color:var(--text); }
+  .narr-card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin-bottom:12px; }
+  .narr-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .narr-head .sym { font-size:16px; font-weight:700; }
+  .narr-action { font-size:15px; font-weight:700; padding:3px 10px; border-radius:8px; background:var(--line); }
+  .narr-action.a-Buy, .narr-action.a-Watchlist { color:#0a0; }
+  .narr-action.a-Reduce, .narr-action.a-Avoid { color:#c33; }
+  .narr-action.a-Hold, .narr-action.a-Wait { color:var(--text); }
+  .heuristic-tag { font-size:10px; font-weight:600; color:var(--dim); background:transparent; border:1px dotted var(--dim); border-radius:6px; padding:1px 5px; margin-left:6px; text-transform:uppercase; letter-spacing:.03em; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 4px; }
+  .chip { font-size:12px; padding:2px 9px; border-radius:12px; border:1px solid var(--line); color:var(--dim); }
+  .chip .up { color:#0a0; } .chip .down { color:#c33; }
+  .chips.diverge .chip { border-color:#c80; }
+  .conflict-note { font-size:12px; color:#c80; margin-bottom:6px; }
+  .narr-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px,1fr)); gap:6px 18px; font-size:12px; color:var(--dim); margin-top:6px; }
+  .narr-grid b { color:var(--text); }
 </style>
 </head>
 <body>
@@ -112,8 +139,100 @@
 <h2>Value picks</h2>
 <div id="picks-value"></div>
 
-<h2>Stage analysis</h2>
+<h2 title="Stan Weinstein's 4-stage chart classification, applied to every scanned symbol">Stage analysis</h2>
+<div class="legend">
+  <b>Stages:</b> 1 Basing (forming a base, no trend yet) · 2 Advancing (established uptrend — buy zone) ·
+  3 Topping (uptrend stalling — no new buys) · 4 Declining (downtrend — avoid or exit).<br>
+  <b>Maturity:</b> A = Early · B = Established · C = Mature · D = Extended/Late. The earliest maturity within
+  Stage 2 (2A) carries the most opportunity; the latest maturity within any stage carries the most risk.<br>
+  <b>150d MA:</b> the 150-session (~30-week) moving average price — the long-term trend line Weinstein's method is built around.<br>
+  <b>Slope:</b> how much that 150-day average <i>itself</i> has moved over the last ~5 weeks, as a percentage.
+  Positive = the trend line is rising (bullish backdrop). Negative = it's falling (bearish backdrop).
+  This is not the stock's own price change — it's whether the long-term trend is strengthening or weakening.<br>
+  <b>Reasons:</b> the specific signals (price vs. moving average, slope direction, chart structure) that led to this stage classification.<br>
+  <b>Current price:</b> the latest closing price on record — hover the value to see exactly which date it's from.
+</div>
+<div class="controls">
+  <input type="text" placeholder="Search stock or name…" oninput="onStageSearch(this.value)">
+  <select onchange="onStageMaturityFilter(this.value)">
+    <option value="">All maturities</option>
+    <option value="1A">1A — Early Basing</option>
+    <option value="1B">1B — Late Basing (tightening)</option>
+    <option value="2A">2A — Early Breakout</option>
+    <option value="2B">2B — Established Trend</option>
+    <option value="2C">2C — Mature Trend</option>
+    <option value="2D">2D — Extended / Late Trend</option>
+    <option value="3A">3A — Early Distribution</option>
+    <option value="3B">3B — Late Distribution</option>
+    <option value="4A">4A — Early Decline</option>
+    <option value="4B">4B — Mature Decline</option>
+    <option value="4C">4C — Late Decline / Capitulation</option>
+  </select>
+</div>
 <div id="stage"></div>
+
+<h2 title="A multi-timeframe technical narrative — stage, wave read, evidence, scenarios, and a decision-support rating for every scanned symbol">Market narrative</h2>
+<div class="legend">
+  <b>⚠ Honesty note:</b> all scores and the Recommended Action are <b>uncalibrated heuristics — capped at 95, not
+  backtested.</b> The 95 cap is cosmetic (it only keeps a false-certain 100/0 off screen); it does not make any
+  number predictive. The Action is a rule of thumb, <b>not a validated buy/sell signal</b> — use the stage label
+  and the trend chips for the raw picture.<br>
+  <b>Recommended Action:</b> Buy (early trend, not extended) · Hold (trend intact, wait/ride) · Watchlist (basing,
+  await breakout) · Reduce (topping / distribution) · Avoid (declining) · Wait (unresolved). Hover the verb for
+  the conditions that would flip it.<br>
+  <b>Trend horizons:</b> three independent reads — Long-term (monthly), Intermediate (weekly), Short-term (current
+  daily leg). They can legitimately disagree (e.g. long-term up, short-term pulling back); when they do, the chips
+  are highlighted and a conflict note explains it — that divergence is honest signal, not an error.<br>
+  <b>Stage Health (0-100, comparable across stocks):</b> Stage Health — MA slope agrees with the stage and the move
+  is sane. Trend Quality — impulses outrun corrections. Base Quality — tight, coiled base. Accumulation — volume/OBV/RS
+  point to buying. Distribution Risk — the inverse. Breakout Readiness — coiled near the highs on rising volume.<br>
+  <b>Scores (0-100):</b> Confluence — how well monthly/weekly/daily timeframes agree. Evidence — bullish vs. bearish
+  balance; above 50 leans bullish. Narrative — blended overall quality. Risk — inverse of Narrative.<br>
+  <b>Wave:</b> a heuristic read of the current leg — "impulse" = larger trend-aligned move; "corrective" = smaller
+  countertrend move. Not a validated Elliott Wave count.<br>
+  <b>Rating (best to worst):</b> Very Strong Technical Structure → Strong Technical Structure → Constructive →
+  Neutral → Weakening → Distribution → High Risk → Avoid.<br>
+  <b>Playbook:</b> the same stage-based Entry / Exit / Timeline guidance shown in Stage analysis above.
+</div>
+<div class="controls">
+  <input type="text" placeholder="Search stock…" oninput="onNarrSearch(this.value)">
+  <select onchange="onNarrRatingFilter(this.value)">
+    <option value="">All ratings</option>
+    <option>Very Strong Technical Structure</option>
+    <option>Strong Technical Structure</option>
+    <option>Constructive</option>
+    <option>Neutral</option>
+    <option>Weakening</option>
+    <option>Distribution</option>
+    <option>High Risk</option>
+    <option>Avoid</option>
+  </select>
+  <select onchange="onNarrStageFilter(this.value)">
+    <option value="">All stages</option>
+    <option value="1">Stage 1 — Basing</option>
+    <option value="2">Stage 2 — Advancing</option>
+    <option value="3">Stage 3 — Topping</option>
+    <option value="4">Stage 4 — Declining</option>
+  </select>
+  <select onchange="onNarrActionFilter(this.value)">
+    <option value="">All actions</option>
+    <option>Buy</option><option>Hold</option><option>Watchlist</option>
+    <option>Reduce</option><option>Avoid</option><option>Wait</option>
+  </select>
+  <select onchange="onNarrSortKey(this.value)" title="Sort the cards (all metrics 0-100, comparable across stocks)">
+    <option value="narrative_score">Sort: Narrative score</option>
+    <option value="action">Sort: Action</option>
+    <option value="risk_score">Sort: Risk</option>
+    <option value="confluence_score">Sort: Confluence</option>
+    <option value="sh_stage_health">Sort: Stage Health</option>
+    <option value="sh_trend_quality">Sort: Trend Quality</option>
+    <option value="sh_base_quality">Sort: Base Quality</option>
+    <option value="sh_accumulation_score">Sort: Accumulation</option>
+    <option value="sh_distribution_risk">Sort: Distribution Risk</option>
+    <option value="sh_breakout_readiness">Sort: Breakout Readiness</option>
+  </select>
+</div>
+<div id="narrative"></div>
 
 <details open><summary><h2 style="display:inline">Alerts</h2></summary>
 <div id="alerts"></div>
@@ -259,7 +378,10 @@ async function load() {
   }
   renderPositions(s.monitor, s.positions_raw);
   renderPicks(s.picks);
-  renderStage(s.stage_buckets);
+  lastStageBuckets = s.stage_buckets || {};
+  renderStage();
+  lastNarrativeIndex = s.narrative_index || {};
+  renderNarrative();
   renderDaytrades(s.daytrades, s.last_daytrade);
   renderAlerts(s.alerts);
   loadHistory();
@@ -439,31 +561,173 @@ const STAGE_LABELS = {
   4: 'Stage 4 — Declining',
 };
 
-function renderStage(buckets) {
-  buckets = buckets || {};
+const esc = s => String(s==null?'':s).replace(/"/g, '&quot;');
+
+function sortRows(rows, key, dir) {
+  return rows.slice().sort((a, b) => {
+    const av = a[key], bv = b[key];
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    if (typeof av === 'string') return dir * av.localeCompare(bv);
+    return dir * (av - bv);
+  });
+}
+const sortArrow = (state, key) => state.key === key ? `<span class="sort-arrow">${state.dir===1?'▲':'▼'}</span>` : '';
+
+let lastStageBuckets = {};
+let stageSort = { key: 'sma150_slope_pct', dir: -1 };
+let stageSearch = '';
+let stageMaturityFilter = '';
+let stageDetailsOpen = { 1: true, 2: true, 3: true, 4: true };
+
+function onStageSearch(v) { stageSearch = v.trim().toLowerCase(); renderStage(); }
+function onStageMaturityFilter(v) { stageMaturityFilter = v; renderStage(); }
+function onStageSort(key) { stageSort = { key, dir: stageSort.key===key ? -stageSort.dir : 1 }; renderStage(); }
+
+function renderStage() {
+  const buckets = lastStageBuckets || {};
   let h = '';
   for (const stageNum of [2, 1, 3, 4]) {
-    const picks = (buckets[String(stageNum)] || []).slice()
-      .sort((a, b) => b.sma150_slope_pct - a.sma150_slope_pct);
+    let picks = (buckets[String(stageNum)] || []).slice();
+    if (stageSearch) picks = picks.filter(p =>
+      (p.symbol||'').toLowerCase().includes(stageSearch) || (p.name||'').toLowerCase().includes(stageSearch));
+    if (stageMaturityFilter) picks = picks.filter(p => p.sub_stage === stageMaturityFilter);
+    picks = sortRows(picks, stageSort.key, stageSort.dir);
     h += `<h2 style="margin-top:14px">${STAGE_LABELS[stageNum]} (${picks.length})</h2>`;
-    if (!picks.length) { h += '<div class="empty">No symbols in this stage.</div>'; continue; }
+    if (!picks.length) { h += '<div class="empty">No symbols match in this stage.</div>'; continue; }
     const pb = picks[0].playbook;
     if (pb) {
       h += `<div class="sub"><b>Entry:</b> ${pb.entry}<br><b>Exit:</b> ${pb.exit}<br><b>Timeline:</b> ${pb.timeline}</div>`;
     }
-    h += '<table><tr><th>Stock</th><th>Industry</th><th>150d MA</th><th>Slope</th><th>Reasons</th></tr>';
+    h += `<details ${stageDetailsOpen[stageNum]?'open':''} ontoggle="stageDetailsOpen[${stageNum}]=this.open"><summary>${picks.length} symbol${picks.length===1?'':'s'} — click to collapse/expand</summary>`;
+    h += `<table><tr>
+      <th class="sortable" onclick="onStageSort('symbol')" title="NSE ticker symbol">Stock ${sortArrow(stageSort,'symbol')}</th>
+      <th class="sortable" onclick="onStageSort('industry')" title="Sector / industry classification">Industry ${sortArrow(stageSort,'industry')}</th>
+      <th class="sortable" onclick="onStageSort('sub_stage')" title="How far along this stage the stock is — A = Early, B = Established, C = Mature, D = Extended/Late">Maturity ${sortArrow(stageSort,'sub_stage')}</th>
+      <th class="sortable" onclick="onStageSort('current_price')" title="Latest closing price on record for this symbol">Current price ${sortArrow(stageSort,'current_price')}</th>
+      <th class="sortable" onclick="onStageSort('sma150')" title="150-session (~30-week) moving average — Weinstein's trend line">150d MA ${sortArrow(stageSort,'sma150')}</th>
+      <th class="sortable" onclick="onStageSort('sma150_slope_pct')" title="How much the 150-day average moved over the last ~5 weeks — positive means a rising trend, negative means falling">Slope ${sortArrow(stageSort,'sma150_slope_pct')}</th>
+      <th title="Why this symbol was classified into this stage">Reasons</th>
+    </tr>`;
     for (const p of picks) {
       h += `<tr>
         <td><b>${p.symbol}</b><br><span class="reasons">${p.name||''}</span></td>
         <td>${p.industry||''}</td>
+        <td title="${p.sub_stage ? esc(STAGE_MATURITY_LABELS[p.sub_stage]||p.maturity_label) : 'not enough data to sub-classify'}">${p.sub_stage ? `${p.sub_stage} — ${p.maturity_label}` : ''}</td>
+        <td title="as of ${p.as_of||''}">₹${fmt(p.current_price)}</td>
         <td>₹${fmt(p.sma150)}</td>
         <td>${p.sma150_slope_pct>=0?'+':''}${fmt(p.sma150_slope_pct)}%</td>
         <td class="reasons">${(p.reasons||[]).join('; ')}${p.momentum_trade_plan ? `<br>Momentum trade plan: buy ₹${fmt(p.momentum_trade_plan.buy_zone[0])}–${fmt(p.momentum_trade_plan.buy_zone[1])}, stop ₹${fmt(p.momentum_trade_plan.stop_loss)}, targets ₹${fmt(p.momentum_trade_plan.target_1)}/₹${fmt(p.momentum_trade_plan.target_2)}` : ''}</td>
       </tr>`;
     }
-    h += '</table>';
+    h += '</table></details>';
   }
   $('stage').innerHTML = h;
+}
+
+const STAGE_MATURITY_LABELS = {
+  '1A': 'Early Basing', '1B': 'Late Basing (tightening, near breakout)',
+  '2A': 'Early Breakout (highest opportunity)', '2B': 'Established Trend',
+  '2C': 'Mature Trend', '2D': 'Extended / Late Trend',
+  '3A': 'Early Distribution', '3B': 'Late Distribution (turning down)',
+  '4A': 'Early Decline', '4B': 'Mature Decline', '4C': 'Late Decline / Capitulation',
+};
+
+let lastNarrativeIndex = {};
+let narrSort = { key: 'narrative_score', dir: -1 };
+let narrSearch = '';
+let narrRatingFilter = '';
+let narrStageFilter = '';
+let narrActionFilter = '';
+let narrDetailsOpen = false;
+
+function onNarrSearch(v) { narrSearch = v.trim().toLowerCase(); renderNarrative(); }
+function onNarrRatingFilter(v) { narrRatingFilter = v; renderNarrative(); }
+function onNarrStageFilter(v) { narrStageFilter = v; renderNarrative(); }
+function onNarrActionFilter(v) { narrActionFilter = v; renderNarrative(); }
+function onNarrSortKey(key) { narrSort = { key, dir: -1 }; renderNarrative(); }
+
+const _chip = (label, word) => {
+  const cls = word === 'Uptrend' ? 'up' : (word === 'Downtrend' ? 'down' : '');
+  return `<span class="chip">${label}: <span class="${cls}">${word || 'Unknown'}</span></span>`;
+};
+
+function renderNarrative() {
+  const idx = lastNarrativeIndex || {};
+  // flatten the six stage-health metrics to top-level keys so they're sortable
+  let rows = Object.keys(idx).map(sym => {
+    const n = idx[sym], sh = n.stage_health || {};
+    return { ...n, sh_stage_health: sh.stage_health, sh_trend_quality: sh.trend_quality,
+      sh_base_quality: sh.base_quality, sh_accumulation_score: sh.accumulation_score,
+      sh_distribution_risk: sh.distribution_risk, sh_breakout_readiness: sh.breakout_readiness };
+  });
+  if (narrSearch) rows = rows.filter(n => (n.symbol||'').toLowerCase().includes(narrSearch));
+  if (narrRatingFilter) rows = rows.filter(n => n.rating === narrRatingFilter);
+  if (narrStageFilter) rows = rows.filter(n => String(n.stage) === narrStageFilter);
+  if (narrActionFilter) rows = rows.filter(n => n.action === narrActionFilter);
+  if (!Object.keys(idx).length) {
+    $('narrative').innerHTML = '<div class="empty">No symbols had enough history for a narrative read.</div>';
+    return;
+  }
+  if (!rows.length) {
+    $('narrative').innerHTML = '<div class="empty">No symbols match the current search/filter.</div>';
+    return;
+  }
+  rows = sortRows(rows, narrSort.key, narrSort.dir);
+  let h = `<div class="sub">${rows.length} symbol${rows.length===1?'':'s'}</div>`;
+  for (const n of rows) {
+    const sh = n.stage_health || {};
+    const wr = n.wave_read || {};
+    const primary = wr.primary || {};
+    const alts = wr.alternates || [];
+    const top = (n.scenarios||[]).reduce((a,b)=> (b.probability > (a?a.probability:-1))?b:a, null);
+    const cal = n.action_calibrated;
+    const tag = cal ? '' : `<span class="heuristic-tag" title="${esc(n.action_disclaimer||'')}">heuristic · not backtested</span>`;
+    const cond = (n.action_conditions||[]).map(esc).join('; ');
+    const scenarios = (n.scenarios || [])
+      .map(s => `<span title="${esc(s.expected_path)} — invalidated by: ${esc(s.invalidation)}">${s.name} (${fmt(s.probability)}%)</span>`).join('; ');
+    const wev = (n.weighted_evidence && n.weighted_evidence.length)
+      ? n.weighted_evidence.map(esc).join('; ')
+      : ('bullish: ' + ((n.bullish_evidence||[]).join('; ')||'none') + ' — bearish: ' + ((n.bearish_evidence||[]).join('; ')||'none'));
+    const altHover = alts.length ? esc(`Alt: ${alts[0].label} (${alts[0].confidence_pct}%)`) : 'no strong alternate';
+    h += `<div class="narr-card">
+      <div class="narr-head">
+        <span class="sym">${n.symbol}</span>
+        <span class="narr-action a-${esc(n.action||'Wait')}" title="Change if: ${cond||'n/a'}">ACTION: ${n.action||'Wait'}${tag}</span>
+        <span class="reasons" title="as of ${n.as_of||''}">₹${fmt(n.current_price)}</span>
+      </div>
+      <div class="chips${n.trend_aligned?'':' diverge'}">
+        ${_chip('Long-term', n.trend_long)}
+        ${_chip('Intermediate', n.trend_intermediate)}
+        ${_chip('Short-term', n.trend_short)}
+      </div>
+      ${n.trend_conflict_note?`<div class="conflict-note">${esc(n.trend_conflict_note)}</div>`:''}
+      <div class="narr-grid">
+        <span title="${esc(n.rating_rationale && n.rating_rationale.why || '')}"><b>Long-term structure:</b> ${n.rating||''}</span>
+        <span><b>Stage &amp; Health:</b> ${STAGE_LABELS[n.stage]||'Unclassified'}${n.stage_health&&sh.stage_health!=null?` · health ${fmt(sh.stage_health)}`:''}</span>
+        <span title="${altHover}"><b>Elliott (heuristic):</b> ${esc(primary.label||n.primary_wave||'')} (${primary.confidence_pct!=null?primary.confidence_pct:'–'}%)</span>
+        <span><b>Next scenario:</b> ${top?`${top.name} (${fmt(top.probability)}%)`:'—'}</span>
+        <span><b>Entry:</b> ${esc(n.entry||'')}</span>
+        <span><b>Invalidation:</b> ${esc((n.invalidation_levels&&n.invalidation_levels.description)||'')}</span>
+        <span><b>Risk:</b> ${fmt(n.risk_score)}</span>
+        <span><b>Confidence:</b> ${Math.round((n.wave_confidence||0)*100)}%</span>
+      </div>
+      <details ${narrDetailsOpen?'open':''} ontoggle="narrDetailsOpen=this.open">
+        <summary>Full read — scores, evidence, scenarios, playbook</summary>
+        <div class="reasons">
+          <b>Scores:</b> Confluence ${fmt(n.confluence_score)} · Evidence ${fmt(n.evidence_score)} · Narrative ${fmt(n.narrative_score)} · Risk ${fmt(n.risk_score)}<br>
+          <b>Stage health:</b> health ${fmt(sh.stage_health)} · trend-quality ${fmt(sh.trend_quality)} · base ${fmt(sh.base_quality)} · accumulation ${fmt(sh.accumulation_score)} · distribution-risk ${fmt(sh.distribution_risk)} · breakout-readiness ${fmt(sh.breakout_readiness)}<br>
+          <b>Weighted evidence:</b> ${wev}<br>
+          <b>Narrative:</b> ${esc(n.narrative_text||'')}<br>
+          <b>Scenarios:</b> ${scenarios}<br>
+          <b>Change if:</b> ${cond||'n/a'}<br>
+          <b>Playbook:</b> Entry — ${esc(n.entry||'')} · Exit — ${esc(n.exit||'')} · Timeline — ${esc(n.timeline||'')}
+        </div>
+      </details>
+    </div>`;
+  }
+  $('narrative').innerHTML = h;
 }
 
 function renderDaytrades(dts, when) {

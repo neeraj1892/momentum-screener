@@ -158,6 +158,32 @@ stage_analysis:
   slope_flat_eps_pct: 0.5       # |slope| below this over the lookback = "flat"
   near_high_pct: 10             # within this % of the 52w high counts as "near high"
   near_low_pct: 12              # within this % of the 52w low counts as "near low"
+  maturity:
+    stage2_early_max_ext_pct: 8        # 2A Early Breakout: <= this % above the 150d MA
+    stage2_established_max_ext_pct: 20 # 2B Established Trend: up to this %
+    stage2_mature_max_ext_pct: 35      # 2C Mature Trend: up to this %; beyond is 2D Extended/Late
+    stage2_rsi_extended: 75            # RSI at/above this forces 2D regardless of extension
+    stage4_early_max_ext_pct: -10      # 4A Early Decline: extension above this (closer to 0)
+    stage4_late_max_ext_pct: -25       # 4C Late Decline/Capitulation: extension at/below this
+
+narrative:
+  enabled: true
+  min_daily_bars: 250          # data.lookback_days is calendar days (~274 trading
+                                # sessions at the default 400); this stays achievable
+  zigzag_pct: 5.0               # minimum % reversal to register a new zigzag pivot
+  timeframes: [monthly, weekly, daily]
+  min_pivots_for_legs: 3        # need at least this many pivots to form a leg history
+  confluence_max: 95            # cosmetic cap — never output a perfect confluence score
+  health:                       # 0-100 stage-health metric knobs (literature priors)
+    vol_expansion: 1.2          # rel_volume above this reads as accumulation (mirrors compose.py)
+    tight_atr_pct: 2.0          # ATR% below this is a tight, high-quality base
+    near_high_pct: 20           # distance-to-52w-high below this reads as "coiled near highs"
+    extended_ext_pct: 20        # Stage-2 extension above the 150-MA beyond this is blow-off risk
+  rating:
+    stage2_min_evidence_very_strong: 75
+    stage2_min_evidence_strong: 55
+    weak_evidence_high_risk: 30
+    weak_evidence_avoid: 15
 
 momentum:
   rsi_period: 14

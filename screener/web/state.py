@@ -47,6 +47,7 @@ class StateStore:
             "daytrades": [],
             "last_daytrade": None,
             "stage_buckets": {},
+            "narrative_index": {},
             "last_monitor": None,
             "last_scan": None,
         }
@@ -127,6 +128,11 @@ class StateStore:
     def set_stage_buckets(self, buckets: dict) -> None:
         with self._lock:
             self._data["stage_buckets"] = buckets
+            self._save()
+
+    def set_narrative(self, narrative_index: dict) -> None:
+        with self._lock:
+            self._data["narrative_index"] = narrative_index
             self._save()
 
     # -- positions (positions.yaml is the source of truth) -------------------

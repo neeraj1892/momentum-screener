@@ -1,0 +1,7 @@
+positions:
+- symbol: SUNPHARMA
+  entry_price: 1991.0
+  entry_date: '2026-07-31'
+- symbol: EMCURE
+  entry_price: 1966.0
+  entry_date: '2026-08-03'

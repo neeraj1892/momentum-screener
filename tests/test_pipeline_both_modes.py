@@ -33,3 +33,14 @@ def test_stage_buckets_never_double_count_a_symbol():
         symbols = [entry["symbol"] for entry in bucket]
         assert not (seen & set(symbols)), "symbol double-counted across stages"
         seen.update(symbols)
+
+
+def test_narrative_index_populated_for_symbols_with_enough_history():
+    cfg = load_config(overrides={"universe": {"refresh_constituents": False}})
+    stub = ModeStub(make_bull_benchmark())
+    res = run_scan(stub, cfg, symbols=["RELIANCE", "WIPRO", "TCS", "INFY"])
+
+    assert set(res.narrative_index.keys()) <= {"RELIANCE", "WIPRO", "TCS", "INFY"}
+    for symbol, narrative in res.narrative_index.items():
+        assert narrative["narrative_text"]
+        assert narrative["rating"]

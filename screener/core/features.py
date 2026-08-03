@@ -55,6 +55,7 @@ FEATURE_REQUIREMENTS: dict[str, frozenset] = {
     "relative_strength": frozenset({"eod_prices"}),
     "sector_strength": frozenset({"eod_prices"}),
     "stage": frozenset({"eod_prices"}),
+    "narrative": frozenset({"eod_prices"}),
     "breadth": frozenset({"eod_prices"}),
     "patterns": frozenset({"eod_prices"}),
     "fundamental_quality": frozenset({"fundamentals_basic"}),
@@ -180,6 +181,14 @@ class FeatureEngine:
         features["stage"] = (
             classify_stage(df, snap, self.cfg) if "stage" in self.available else None
         )
+        if "narrative" in self.available:
+            from ..narrative import analyze_narrative
+
+            features["narrative"] = analyze_narrative(
+                symbol, df, ctx.benchmark, snap, self.cfg
+            )
+        else:
+            features["narrative"] = None
         if "fundamental_quality" in self.available:
             fund = self.stack.primary.get_fundamentals(symbol)
             if (

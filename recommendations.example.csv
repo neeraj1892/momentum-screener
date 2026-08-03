@@ -1,0 +1,7 @@
+service,symbol,date,rec_type,entry,target,stop_loss,horizon,notes
+Analyst Desk,RELIANCE,2026-06-01,buy,2850.00,3150.00,2700.00,6 Months,Strong Q4 results and capex cycle turning positive
+Analyst Desk,TCS,2026-06-10,swing,3400.00,3650.00,3300.00,2 Months,Post-earnings momentum play
+Analyst Desk,INFY,2026-06-15,accumulate,1550.00,1750.00,1450.00,9 Months,Valuation re-rating expected on margin recovery
+Analyst Desk,HDFCBANK,2026-06-20,long term,1650.00,2000.00,1500.00,18 Months,Core banking franchise compounding story
+Analyst Desk,ICICIBANK,2026-06-25,hold,1354.00,1538.00,1250.00,6 Months,Holding through consolidation before next leg up
+Analyst Desk,ITC,2026-06-28,buy,410.00,460.00,385.00,3 Months,FMCG demand recovery plus dividend yield

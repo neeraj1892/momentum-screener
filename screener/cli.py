@@ -180,7 +180,13 @@ def cmd_stage(args) -> int:
             print(f"Exit     : {pb['exit']}")
             print(f"Timeline : {pb['timeline']}")
         for p in picks[: int(args.top)]:
-            print(f"\n  {p['symbol']:<12} {p['name']:<30} [{p['industry']}]")
+            maturity = (
+                f"  [{p['sub_stage']} — {p['maturity_label']}]"
+                if p.get("sub_stage")
+                else ""
+            )
+            print(f"\n  {p['symbol']:<12} {p['name']:<30} [{p['industry']}]{maturity}")
+            print(f"    Current price Rs {p['current_price']} (as of {p['as_of']})")
             print(f"    150d MA Rs {p['sma150']}  slope {p['sma150_slope_pct']:+.2f}%")
             print("    " + "; ".join(p["reasons"]))
             if p.get("momentum_trade_plan"):
@@ -189,6 +195,65 @@ def cmd_stage(args) -> int:
                     f"    Momentum trade plan: buy {plan['buy_zone']}, "
                     f"stop {plan['stop_loss']}, targets {plan['target_1']}/{plan['target_2']}"
                 )
+    return 0
+
+
+def cmd_narrative(args) -> int:
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
+
+    for symbol, n in result.narrative_index.items():
+        print(f"\n{'=' * 70}\n{symbol} — {n['rating']}\n{'=' * 70}")
+        print(f"Current price: Rs {n['current_price']} (as of {n['as_of']})")
+        # Decision block first (heuristic qualifier driven by action_calibrated).
+        qualifier = (
+            "" if n.get("action_calibrated") else "  (heuristic · not backtested)"
+        )
+        health = (n.get("stage_health") or {}).get("stage_health", "n/a")
+        conf_pct = round((n.get("wave_confidence") or 0) * 100)
+        print(
+            f"ACTION: {n.get('action', 'Wait')}{qualifier}   "
+            f"[Long-term {n.get('trend_long')} / Intermediate {n.get('trend_intermediate')} "
+            f"/ Short-term {n.get('trend_short')}]"
+        )
+        print(f"{n['rating']} | Stage Health {health} | Confidence {conf_pct}%")
+        wr = n.get("wave_read") or {}
+        primary = wr.get("primary") or {}
+        alts = wr.get("alternates") or []
+        alt_txt = (
+            f" | Alt: {alts[0]['label']} ({alts[0]['confidence_pct']}%)" if alts else ""
+        )
+        print(
+            f"Wave: {primary.get('label', '')} "
+            f"(primary {primary.get('confidence_pct', 0)}%){alt_txt}"
+        )
+        if n.get("action_conditions"):
+            print("Change if: " + "; ".join(n["action_conditions"]))
+        print(n["narrative_text"])
+        print(
+            f"\nDominant timeframe: {n['dominant_timeframe']}  "
+            f"(structural consistency: {n['structural_consistency']})"
+        )
+        print(f"Entry    : {n['entry']}")
+        print(f"Exit     : {n['exit']}")
+        print(f"Timeline : {n['timeline']}")
+        print(
+            f"Confluence {n['confluence_score']:.0f}  Evidence {n['evidence_score']:.0f}  "
+            f"Narrative {n['narrative_score']:.0f}  Risk {n['risk_score']:.0f}"
+        )
+        print("Bullish evidence: " + ("; ".join(n["bullish_evidence"]) or "none"))
+        print("Bearish evidence: " + ("; ".join(n["bearish_evidence"]) or "none"))
+        print("Scenarios:")
+        for s in n["scenarios"]:
+            print(
+                f"  {s['name']} ({s['probability']:.0f}%): {s['expected_path']}  "
+                f"[invalidation: {s['invalidation']}]"
+            )
+        print(f"Confirmation level: {n['confirmation_levels'].get('description', '')}")
+        print(f"Invalidation level: {n['invalidation_levels'].get('description', '')}")
+    if not result.narrative_index:
+        print("No symbols had enough history for a narrative read.")
     return 0
 
 
@@ -827,6 +892,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     sg.add_argument("--top", type=int, default=10, help="max symbols printed per stage")
     sg.set_defaults(func=cmd_stage)
+
+    ng = sub.add_parser(
+        "narrative",
+        help="market narrative engine: multi-timeframe technical story per symbol",
+    )
+    ng.add_argument("--symbols", nargs="*", help="restrict to these symbols")
+    ng.add_argument(
+        "--regime", help="override the automatically detected market regime"
+    )
+    ng.set_defaults(func=cmd_narrative)
 
     a = sub.add_parser("analyze", help="deep dive on one symbol (no gates)")
     a.add_argument("symbol")
