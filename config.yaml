@@ -151,6 +151,14 @@ trend:
   bb_std: 2.0                    # Bollinger Band width in std deviations
   bb_squeeze_lookback: 60        # window for judging if bandwidth is contracted
 
+stage_analysis:
+  enabled: true
+  ma_period: 150                # ~30 weeks of daily bars
+  slope_lookback_days: 25       # ~5 weeks, for rising/falling/flat classification
+  slope_flat_eps_pct: 0.5       # |slope| below this over the lookback = "flat"
+  near_high_pct: 10             # within this % of the 52w high counts as "near high"
+  near_low_pct: 12              # within this % of the 52w low counts as "near low"
+
 momentum:
   rsi_period: 14
   rsi_min: 55

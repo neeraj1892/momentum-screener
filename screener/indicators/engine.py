@@ -229,6 +229,20 @@ def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame, cfg) -> dict:
         "low_52w": float(close.tail(252).min()),
         "adtv_crore": float((close * df["volume"]).tail(20).mean() / 1e7),
     }
+    snap["sma150"] = (
+        float(sma(close, 150).iloc[-1]) if len(close) >= 150 else float("nan")
+    )
+    sma150_series = sma(close, 150)
+    lookback = (
+        cfg.stage_analysis.slope_lookback_days if cfg.get("stage_analysis") else 25
+    )
+    if len(sma150_series.dropna()) > lookback:
+        prior = float(sma150_series.iloc[-lookback - 1])
+        snap["sma150_slope_pct"] = (
+            (snap["sma150"] - prior) / prior * 100 if prior else 0.0
+        )
+    else:
+        snap["sma150_slope_pct"] = float("nan")
     vw = vwap_bands(df, cfg.volume.vwap_period)
     snap["vwap"] = float(vw["vwap"].iloc[-1])
     snap["vwap_upper1"] = float(vw["vwap_upper1"].iloc[-1])
