@@ -38,6 +38,7 @@ from ..fundamentals.engine import (
 )
 from ..indicators.engine import compute_snapshot
 from ..regime import compute_breadth, compute_sector_rs
+from ..stage import classify_stage
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ FEATURE_REQUIREMENTS: dict[str, frozenset] = {
     "momentum_indicators": frozenset({"eod_prices"}),
     "relative_strength": frozenset({"eod_prices"}),
     "sector_strength": frozenset({"eod_prices"}),
+    "stage": frozenset({"eod_prices"}),
     "breadth": frozenset({"eod_prices"}),
     "patterns": frozenset({"eod_prices"}),
     "fundamental_quality": frozenset({"fundamentals_basic"}),
@@ -175,6 +177,9 @@ class FeatureEngine:
             },
             "sector_strength": ctx.sector_rs.get(industry),
         }
+        features["stage"] = (
+            classify_stage(df, snap, self.cfg) if "stage" in self.available else None
+        )
         if "fundamental_quality" in self.available:
             fund = self.stack.primary.get_fundamentals(symbol)
             if (
