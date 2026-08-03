@@ -22,10 +22,15 @@ def test_uptrend_is_stage_2():
 
 def test_downtrend_is_stage_4():
     cfg = load_config()
-    # default seed=9 happens to produce a stray higher-high in the swing
-    # window (structure_up=True), which routes to stage 1 instead of 4;
-    # seed=4 gives a clean decline with no ambiguous swing structure.
-    assert _classify(make_downtrend(seed=4), cfg)["stage"] == 4
+    assert _classify(make_downtrend(), cfg)["stage"] == 4
+
+
+def test_downtrend_with_stray_higher_high_is_still_stage_4():
+    # seed=9 produces a stray higher-high inside the swing lookback window
+    # despite a clearly falling MA slope; a single noisy swing point must
+    # not override the slope and reclassify a decline as basing.
+    cfg = load_config()
+    assert _classify(make_downtrend(seed=9), cfg)["stage"] == 4
 
 
 def test_basing_is_stage_1():

@@ -85,7 +85,10 @@ def classify_stage(df, snapshot: dict, cfg) -> dict | None:
     # recalibrate against realized outcomes (like calibration.py does for
     # momentum) if false-classification rate turns out to matter.
     if not above_ma:
-        stage = 4 if (falling and not structure_up) else 1
+        # A falling MA slope is the primary signal here — a single noisy
+        # higher-high/higher-low inside the swing lookback shouldn't flip a
+        # clear decline to "basing".
+        stage = 4 if falling else 1
     else:
         stage = 2 if (rising and structure_up) else 3
 
