@@ -46,6 +46,7 @@ class StateStore:
             "regime_overridden": False,
             "daytrades": [],
             "last_daytrade": None,
+            "stage_buckets": {},
             "last_monitor": None,
             "last_scan": None,
         }
@@ -121,6 +122,11 @@ class StateStore:
         with self._lock:
             self._data["daytrades"] = setups
             self._data["last_daytrade"] = datetime.now().isoformat(timespec="seconds")
+            self._save()
+
+    def set_stage_buckets(self, buckets: dict) -> None:
+        with self._lock:
+            self._data["stage_buckets"] = buckets
             self._save()
 
     # -- positions (positions.yaml is the source of truth) -------------------

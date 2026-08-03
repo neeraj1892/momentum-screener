@@ -82,6 +82,7 @@ class StateOut(BaseModel):
     detected_regime: RegimeOut | None = None
     regime_overridden: bool = False
     daytrades: list[dict]
+    stage_buckets: dict = {}
     last_monitor: str | None
     last_scan: str | None
     scan_running: bool
@@ -199,6 +200,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 detected_regime=result.detected_regime,
                 overridden=result.regime_overridden,
             )
+            state.set_stage_buckets(result.stage_buckets)
             from ..history import PickHistory
 
             PickHistory(pick_history_path).record(
