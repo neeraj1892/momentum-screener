@@ -29,4 +29,5 @@ def test_disagreement_scores_lower_and_names_longer_timeframe():
 def test_no_views_returns_safe_default():
     result = check_consistency({})
     assert result["consistent"] is False
-    assert result["confluence_score"] == 0.0
+    # plan 09 step 4: was 0.0, an honesty-floor violation; now clamped to 5.0
+    assert result["confluence_score"] == 5.0

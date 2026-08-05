@@ -1,4 +1,4 @@
-"""Stage-health metrics — six 0-100 scores comparable across symbols, each a
+"""Stage-health metrics — seven 0-100 scores comparable across symbols, each a
 pure normalization of fields already in `snapshot`/`stage`/`history`. No new
 indicators (same discipline as stage.py::classify_maturity). A missing/NaN
 input degrades that metric to a neutral 50, never a crash.
@@ -112,6 +112,24 @@ def stage_health(stage, snapshot: dict, leg, history: dict, cfg) -> dict:
         br = min(br, 30.0)
     breakout_readiness_v = _clamp(br)
 
+    # pullback_quality: a corrective leg's health — shallow vs. the prior
+    # impulse, MA still rising and unbroken, volume contracting on the dip.
+    # Neutral 50 when the current leg isn't corrective (a base isn't a
+    # pullback) — mirrors base_quality's own Stage-4 special case above.
+    if leg is None or leg.kind != "corrective":
+        pq = 50.0
+    else:
+        depth = abs(leg.pct_move)
+        depth_ratio = depth / li if li else 0.5
+        pq = 50.0 + max(-25.0, min(25.0, (0.382 - depth_ratio) * 65.0))
+        if slope is not None:
+            pq += 15.0 if slope > 0 else -15.0
+        if close is not None and sma150 is not None:
+            pq += 10.0 if close >= sma150 else -10.0
+        if rel_vol is not None:
+            pq += 10.0 if rel_vol < 1.0 else -10.0
+    pullback_quality_v = _clamp(pq)
+
     return {
         "stage_health": stage_health_v,
         "trend_quality": trend_quality_v,
@@ -119,4 +137,5 @@ def stage_health(stage, snapshot: dict, leg, history: dict, cfg) -> dict:
         "accumulation_score": accumulation_score_v,
         "distribution_risk": distribution_risk_v,
         "breakout_readiness": breakout_readiness_v,
+        "pullback_quality": pullback_quality_v,
     }

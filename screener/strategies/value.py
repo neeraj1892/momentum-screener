@@ -47,7 +47,7 @@ class ValueStrategy(Strategy):
             build_value_explanation,
         )
 
-        vetoes = value_vetoes(df, snap, fund, cfg)
+        vetoes = value_vetoes(df, snap, fund, cfg, industry=features.get("industry", ""))
         if vetoes:
             return {
                 "symbol": sym,

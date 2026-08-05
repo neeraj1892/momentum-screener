@@ -1,5 +1,35 @@
 # Plan 08 — Narrative Calibration (validate, then fit — honestly)
 
+> ## ⚠ SUPERSEDED BY `plans/10-heuristic-backtest.md` — DO NOT IMPLEMENT
+>
+> This plan was written but **never implemented** (no `screener/narrative/calibrate.py`, no
+> `narrative_calibration` config block, `rating.py:176` still hardcodes `"calibrated": False`),
+> so nothing is lost by replacing it. Plan 10 supersedes it because this plan's **scope was too
+> narrow to answer the viability question**: it calibrated only the evidence weights and the
+> stage-health thresholds, and never tested the two things that decide whether the feature is
+> worth showing — the **stage classifier** and the **`action` verb**.
+>
+> Plan 10 carries forward, verbatim or strengthened:
+> - the **honesty contract** below (validation before fitting, holdout gate, no double-dipping,
+>   multiple-testing disclosure, priors-as-permanent-fallback) — now with per-component
+>   `calibrated` flags instead of one global flag;
+> - the **label definition** (benchmark-relative forward return, not T1/T2 — this engine has no
+>   trade plan), extended to three horizons and to max-drawdown for the risk model;
+> - the **`--report` read-only phase and the human gate** before any fitting.
+>
+> Plan 10 additionally fixes four things this plan would have got wrong:
+> 1. **History depth** — this plan never says where the data comes from; the 400-day scan window
+>    leaves ~14 usable sessions after warmup. Plan 10 fetches 10 years via `--years`.
+> 2. **Inference** — Wilson-on-`effective_n` patches time overlap but ignores cross-sectional
+>    correlation across ~350 same-date names. Plan 10 uses Fama-MacBeth with date-clustered
+>    Newey-West errors.
+> 3. **The `action` test** — must be run **within Stage 2**; `rating.py:119-170` makes the verb a
+>    pure function of `stage` elsewhere, so a marginal test is a tautology on 3/5 of the data.
+> 4. **Look-ahead** — `waves.py::label_legs` labels every historical leg with *today's* MA slope.
+>    Plan 09 Step 2 fixes this; it is a hard precondition, or the fit lands on leaked data.
+>
+> Kept for its reasoning, which is the origin of plan 10. Read it for context, not as a task list.
+
 Companion to plan 07. Plan 07 introduces **literature-prior** numbers: the evidence
 weights (07 Phase 2) and the six Stage-Health thresholds (07 Phase 3). This plan replaces
 "we picked these from the literature" with "we **checked** them against realized forward

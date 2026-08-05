@@ -25,7 +25,7 @@ def check_consistency(views: dict[str, dict], cfg=None) -> dict:
             "consistent": False,
             "dominant_timeframe": "daily",
             "notes": ["no timeframe views available"],
-            "confluence_score": 0.0,
+            "confluence_score": 5.0,  # honesty floor — never a false-certain 0
             "score_factors": ["no timeframe views available (−)"],
         }
 

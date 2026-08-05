@@ -42,6 +42,18 @@ trending, not coiling out of a quiet base), so their trend component
 correctly drops from the old 100.0 cap to the new 90.0 cap (max without
 a squeeze) — composite totals dip accordingly. TCS (value strategy)
 doesn't use trend_score and is unaffected.
+
+Updated 2026-08-03 (five-persona review, Phase 0 step 2): high_52w/low_52w
+now read the prior 252 bars' intraday highs/lows, EXCLUDING today's bar
+(previously `close.tail(252).max()/.min()`, which used closes and always
+included today — so a stock could never trade "above its own 52-week
+high" and breakout_signal could never fire). Every distance-to-52w-high
+consumer moves: TCS's cheapness component drops 100.0 -> 80.0 (value.py's
+"drawdown depth in the sweet spot" no longer gets a same-bar boost from
+folding today's close into the high), and WIPRO's momentum candidate now
+fails the risk_reward gate (recommender.py's resistance-distance math
+uses the same corrected high_52w) and drops out of the ranking entirely,
+picking up a risk_reward rejection alongside its prior value_veto.
 """
 
 import pytest
@@ -50,8 +62,8 @@ from screener.config import load_config
 from tests.conftest import make_bull_benchmark, make_healthy_uptrend
 from tests.test_regime_value import ModeStub
 
-GOLDEN_RANKING = ["RELIANCE", "WIPRO", "TCS"]
-GOLDEN_SCORES = {"RELIANCE": 83.67, "WIPRO": 83.11, "TCS": 92.86}
+GOLDEN_RANKING = ["RELIANCE", "TCS"]
+GOLDEN_SCORES = {"RELIANCE": 83.67, "TCS": 87.86}
 GOLDEN_COMPONENTS = {
     "RELIANCE": {
         "trend": 90.0,
@@ -61,17 +73,9 @@ GOLDEN_COMPONENTS = {
         "fundamentals": 92.9,
         "risk": 79.2,
     },
-    "WIPRO": {
-        "trend": 90.0,
-        "momentum": 88.4,
-        "volume": 89.7,
-        "relative_strength": 50.3,
-        "fundamentals": 92.9,
-        "risk": 79.9,
-    },
     "TCS": {
         "quality": 92.9,
-        "cheapness": 100.0,
+        "cheapness": 80.0,
         "stabilization": 85.0,
         "risk": 91.5,
     },
@@ -82,6 +86,7 @@ GOLDEN_REJECTIONS = {
     ("INFY", "value_veto"),
     ("RELIANCE", "value_veto"),
     ("WIPRO", "value_veto"),
+    ("WIPRO", "risk_reward"),
 }
 GOLDEN_REGIME = ("bull", "Bull")
 
@@ -129,6 +134,18 @@ def test_golden_gate_stability(golden_scan):
         golden_scan.regime["label"],
         golden_scan.regime["trend_regime"],
     ) == GOLDEN_REGIME
+
+
+def test_every_pick_has_position_sizing(golden_scan):
+    """Regression: pipeline.run_scan never attached core/risk.py sizing to
+    scan picks — the dashboard could show a pick with no answer to "how
+    many shares?" or "how much am I risking?"."""
+    assert golden_scan.candidates
+    for c in golden_scan.candidates:
+        sizing = c["sizing"]
+        assert sizing["qty"] > 0
+        assert sizing["position_value"] > 0
+        assert sizing["capital_at_risk"] > 0
 
 
 def test_tqs_is_outside_the_ranking_path():

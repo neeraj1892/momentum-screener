@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from screener.indicators import engine as ind
 from tests.conftest import make_ohlcv
@@ -104,3 +105,24 @@ def test_snapshot_deterministic(cfg, uptrend, benchmark):
     a = ind.compute_snapshot(uptrend, benchmark, cfg)
     b = ind.compute_snapshot(uptrend.copy(), benchmark.copy(), cfg)
     assert a == b
+
+
+def test_high_52w_low_52w_use_intraday_extremes_excluding_todays_bar(cfg, benchmark):
+    df = make_ohlcv(days=300, seed=5)
+    col = df.columns.get_loc
+    # A prior bar's HIGH clears every close in the series -- proves high_52w
+    # reads the high column, not close.
+    spike_high = float(df["close"].max()) + 50.0
+    df.iloc[-50, col("high")] = spike_high
+    # Today's (last) bar has an even bigger high, which must be EXCLUDED --
+    # "prior 252 bars" means the bar being evaluated for a breakout is not
+    # part of its own 52-week high.
+    df.iloc[-1, col("high")] = spike_high + 100.0
+    snap = ind.compute_snapshot(df, benchmark, cfg)
+    assert snap["high_52w"] == pytest.approx(spike_high)
+
+    spike_low = float(df["close"].min()) - 50.0
+    df.iloc[-45, col("low")] = spike_low
+    df.iloc[-1, col("low")] = spike_low - 100.0
+    snap2 = ind.compute_snapshot(df, benchmark, cfg)
+    assert snap2["low_52w"] == pytest.approx(spike_low)

@@ -155,6 +155,11 @@ def build_calibration(histories: dict[str, pd.DataFrame],
         "config_hash": config_fingerprint(cfg),
         "entry_fill": "next session open after signal close",
         "symbols": len(histories),
+        # simulate_positional always scores with fund={} (point-in-time
+        # fundamentals aren't fetchable from free sources) — bands are on
+        # the fundamentals-unavailable scale; attach_evidence refuses to
+        # compare a live, fundamentals-available pick against them.
+        "fundamentals_available": False,
         "positional": aggregate(records),
     }
     if daytrade_metrics and "by_setup" in daytrade_metrics:
@@ -191,6 +196,23 @@ def attach_evidence(pick: dict, calibration: dict | None, cfg: Config) -> None:
         pick["evidence"] = {"calibrated": False,
                             "note": "run `screener calibrate` to attach "
                                     "historical success rates and EV"}
+        return
+    live_fund_available = pick["score"].get("fundamentals_available")
+    cal_fund_available = calibration.get("fundamentals_available")
+    if (
+        live_fund_available is not None
+        and cal_fund_available is not None
+        and live_fund_available != cal_fund_available
+    ):
+        pick["evidence"] = {
+            "calibrated": False,
+            "note": (
+                "calibration was built with a different component set "
+                f"(fundamentals_available={cal_fund_available}) than this "
+                f"pick's score (fundamentals_available={live_fund_available}) "
+                "— scores aren't on the same scale, re-run `screener calibrate`"
+            ),
+        }
         return
     pos = calibration["positional"]
     band = score_band(pick["score"]["total"])

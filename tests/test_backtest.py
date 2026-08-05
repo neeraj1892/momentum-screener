@@ -95,6 +95,55 @@ def test_backtest_runs_and_trades_uptrends(cfg):
     assert all(t["symbol"] != "DOWN" for t in m["trade_log"])
 
 
+def test_equity_curve_captures_stop_out_day_loss():
+    """Regression: positions used to be deleted (on exit) before the
+    mark-equity loop ran, so the exit day's P&L -- often the worst day,
+    e.g. a stop-out -- never entered the equity series, and drawdown was
+    computed on a curve that silently skipped its biggest loss. Scripted
+    fixture: a single position, a scripted -20%-in-one-day stop-out.
+    Confirmed against the pre-fix code: same fixture produced max_dd=-2.47%
+    (the crash day invisible to the curve); this must show the real loss."""
+    from screener.config import load_config
+    from screener.backtest.engine import run_backtest
+
+    rng = np.random.default_rng(11)
+    days = 320
+    idx = pd.bdate_range("2024-01-02", periods=days)
+    rets = rng.normal(0.0012, 0.008, days)
+    close = 100 * np.exp(np.cumsum(rets))
+    high = close * 1.006
+    low = close * 0.994
+    open_ = np.concatenate([[100.0], close[:-1]])
+    volume = np.full(days, 2_000_000.0)
+    df = pd.DataFrame(
+        {"open": open_, "high": high, "low": low, "close": close, "volume": volume},
+        index=idx,
+    )
+
+    crash_day = 280
+    prev_close = close[crash_day - 1]
+    col = df.columns.get_loc
+    df.iloc[crash_day, col("open")] = prev_close * 0.80
+    df.iloc[crash_day, col("low")] = prev_close * 0.75
+    df.iloc[crash_day, col("high")] = prev_close * 0.82
+    df.iloc[crash_day, col("close")] = prev_close * 0.80
+
+    bench = df.copy()
+    cfg = load_config(
+        overrides={
+            "backtest": {"positions": 1, "rebalance_every_days": 1},
+            "providers": {"nse": {"enabled": False}},
+        }
+    )
+    m = run_backtest({"X": df}, bench, cfg)
+
+    stopped = [t for t in m["trade_log"] if t["reason"] == "stop"]
+    assert stopped and stopped[0]["return_pct"] < -15.0
+    # The pre-fix code produced max_drawdown_pct of only -2.47% on this
+    # exact fixture (the stop-out day was invisible to the curve).
+    assert m["max_drawdown_pct"] <= -15.0
+
+
 def test_backtest_deterministic(cfg):
     histories = {
         "UPA": make_uptrend(days=450, seed=201),

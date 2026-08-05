@@ -185,6 +185,38 @@ def relative_strength(
     return float(((s1 / s0) - (b1 / b0)) * 100)
 
 
+def relative_strength_line(close: pd.Series, benchmark_close: pd.Series) -> pd.Series:
+    """The RS *line* (plan 11 step 22): the full stock/benchmark price-ratio
+    time series, not just the scalar period spread `relative_strength`
+    computes above. Rebased to 100 at the first overlapping date so its
+    level is comparable across symbols; only its shape/trend is meaningful."""
+    joined = pd.concat([close, benchmark_close], axis=1, join="inner").dropna()
+    if joined.empty:
+        return pd.Series(dtype=float)
+    ratio = joined.iloc[:, 0] / joined.iloc[:, 1]
+    return ratio / ratio.iloc[0] * 100
+
+
+def rs_new_high(
+    close: pd.Series, benchmark_close: pd.Series, lookback: int = 252
+) -> dict:
+    """RS-at-new-high detection: the stock's RS line makes a new high over
+    `lookback` sessions while price itself has NOT — a classic pre-breakout
+    tell (the stock is quietly outperforming before price confirms it)."""
+    line = relative_strength_line(close, benchmark_close)
+    if len(line) < 2:
+        return {"rs_new_high": False, "price_new_high": False, "pre_breakout_tell": False}
+    tail_line = line.tail(lookback)
+    aligned_close = close.reindex(line.index).tail(lookback)
+    rs_high = bool(tail_line.iloc[-1] >= tail_line.max() - 1e-9)
+    price_high = bool(aligned_close.iloc[-1] >= aligned_close.max() - 1e-9)
+    return {
+        "rs_new_high": rs_high,
+        "price_new_high": price_high,
+        "pre_breakout_tell": rs_high and not price_high,
+    }
+
+
 # --------------------------------------------------------------------------
 # Composite snapshot
 # --------------------------------------------------------------------------
@@ -225,8 +257,8 @@ def compute_snapshot(df: pd.DataFrame, benchmark: pd.DataFrame, cfg) -> dict:
         ),
         "beta": beta(close, benchmark["close"]),
         "volatility_ann": annualized_volatility(close),
-        "high_52w": float(close.tail(252).max()),
-        "low_52w": float(close.tail(252).min()),
+        "high_52w": float(df["high"].iloc[-253:-1].max()),
+        "low_52w": float(df["low"].iloc[-253:-1].min()),
         "adtv_crore": float((close * df["volume"]).tail(20).mean() / 1e7),
     }
     snap["sma150"] = (

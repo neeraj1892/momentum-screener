@@ -24,7 +24,8 @@ class MarketDataProvider(ABC):
     #: Capabilities this provider supplies. Standard capability names:
     #:   eod_prices, intraday_prices, fundamentals_basic, fundamentals_detailed,
     #:   delivery_data, fii_dii_flows, order_book, options_chain, live_quotes,
-    #:   market_breadth_official
+    #:   market_breadth_official, annual_financials, sector_indices,
+    #:   earnings_calendar
     capabilities: frozenset = frozenset({"eod_prices"})
 
     @abstractmethod
@@ -77,6 +78,77 @@ class MarketDataProvider(ABC):
         Optional capability (`delivery_data`); providers that don't
         implement this are unaffected — the default returns None so callers
         must treat it as absent, not an error.
+        """
+        return None
+
+    def get_quarterly_balance_sheet(self, symbol: str) -> dict | None:
+        """Quarterly balance-sheet lines {row_label: {date: value}}, if the
+        provider has them (plan 11 step 30 — derived-fundamentals layer:
+        ROCE, net-debt trend).
+
+        Optional capability (`fundamentals_detailed`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_quarterly_cashflow(self, symbol: str) -> dict | None:
+        """Quarterly cash-flow-statement lines, if the provider has them
+        (plan 11 step 30 — OCF/PAT cash-quality-of-earnings metric).
+
+        Optional capability (`fundamentals_detailed`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_cashflow(self, symbol: str) -> dict | None:
+        """ANNUAL cash-flow-statement lines, if the provider has them
+        (plan 11 step 30).
+
+        Optional capability (`fundamentals_detailed`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_dividends(self, symbol: str) -> list[dict] | None:
+        """Per-share dividend history [{date, amount}], if available.
+
+        Optional capability (`fundamentals_detailed`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_annual_financials(self, symbol: str) -> dict | None:
+        """~4 years of annual revenue/net-income/equity/debt, if available
+        (plan 11 step 28 — the `compounders` quality-durability screen).
+
+        Optional capability (`annual_financials`); providers that don't
+        implement this are unaffected — the default returns None so callers
+        must treat it as absent, not an error.
+        """
+        return None
+
+    def get_index_ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame | None:
+        """Daily OHLCV for a raw index ticker (e.g. a sector index like
+        `^NSEBANK`) — no `.NS`/symbol-specific suffixing, unlike
+        `get_ohlcv` (plan 11 step 32 — sector intelligence).
+
+        Optional capability (`sector_indices`); providers that don't
+        implement this are unaffected — the default returns None so
+        callers must treat it as absent, not an error.
+        """
+        return None
+
+    def get_earnings_calendar(self) -> list[dict] | None:
+        """Market-wide results-date calendar [{"symbol":, "date": ...}],
+        if available (plan 11 step 33).
+
+        Optional capability (`earnings_calendar`); providers that don't
+        implement this are unaffected — the default returns None so
+        callers must treat it as absent, not an error.
         """
         return None
 

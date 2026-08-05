@@ -29,18 +29,55 @@ def _stage_dir(stage) -> str | None:
     return None
 
 
-def trend_status(views: dict, leg) -> dict:
+def _slope_direction(snapshot: dict | None, cfg) -> str | None:
+    """Last-resort fallback shared by all three horizons: the sign of
+    sma150_slope_pct against the configured flat epsilon. None only when
+    the slope itself is unavailable — the one case 'Unknown' may render."""
+    if not snapshot:
+        return None
+    slope = snapshot.get("sma150_slope_pct")
+    if slope is None or slope != slope:  # NaN
+        return None
+    eps = (
+        float(cfg.stage_analysis.slope_flat_eps_pct)
+        if cfg is not None and cfg.get("stage_analysis")
+        else 0.5
+    )
+    if slope > eps:
+        return "up"
+    if slope < -eps:
+        return "down"
+    return "sideways"
+
+
+def trend_status(views: dict, leg, snapshot: dict | None = None, cfg=None) -> dict:
     """Returns {long_term, intermediate, short_term} each one of
     'Uptrend'|'Downtrend'|'Sideways'|'Unknown', plus 'aligned': bool and
-    'conflict_note': str explaining any long-vs-short divergence."""
+    'conflict_note': str explaining any long-vs-short divergence.
+
+    Each horizon falls back through the other timeframes' stages, then to
+    the SMA-150 slope sign, before giving up — 'Unknown' should only render
+    when the slope itself is unavailable (insufficient history)."""
+    slope_dir = _slope_direction(snapshot, cfg)
+
     long_dir = None
     for tf in ("monthly", "weekly", "daily"):  # fallback longer → shorter
         d = _stage_dir(views.get(tf, {}).get("stage"))
         if d is not None:
             long_dir = d
             break
-    intermediate_dir = _stage_dir(views.get("weekly", {}).get("stage"))
+    long_dir = long_dir if long_dir is not None else slope_dir
+
+    intermediate_dir = None
+    for tf in ("weekly", "monthly", "daily"):  # fallback weekly → monthly → daily
+        d = _stage_dir(views.get(tf, {}).get("stage"))
+        if d is not None:
+            intermediate_dir = d
+            break
+    intermediate_dir = intermediate_dir if intermediate_dir is not None else slope_dir
+
     short_dir = leg.direction if leg is not None else None
+    short_dir = short_dir if short_dir is not None else slope_dir
 
     long_term = _label(long_dir)
     intermediate = _label(intermediate_dir)

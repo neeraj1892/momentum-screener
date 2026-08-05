@@ -82,6 +82,8 @@ class JsonScanRegistry(ScanRepository):
             "regime": scan_result.regime,
             "detected_regime": scan_result.detected_regime,
             "regime_overridden": scan_result.regime_overridden,
+            "trade_today": scan_result.trade_today,
+            "sector_table": scan_result.sector_table,
             "candidates": scan_result.candidates,
             "errors": scan_result.errors,
             # we omit rejected to save space for now, or include them:

@@ -31,9 +31,11 @@ def _block_live_nselib_calls(monkeypatch):
         import nselib.capital_market as _cm
 
         monkeypatch.setattr(_cm, "deliverable_position_data", _blocked, raising=False)
+        monkeypatch.setattr(_cm, "event_calendar_for_equity", _blocked, raising=False)
         import nselib.capital_market.capital_market_data as _cmd
 
         monkeypatch.setattr(_cmd, "fii_dii_trading_activity", _blocked, raising=False)
+        monkeypatch.setattr(_cmd, "event_calendar_for_equity", _blocked, raising=False)
     except ImportError:
         pass
     yield
@@ -186,6 +188,45 @@ def make_healthy_uptrend(seed: int = 7) -> pd.DataFrame:
     df["low"] = df[["low", "close"]].min(axis=1)
     df.iloc[-10:, df.columns.get_loc("volume")] *= 1.7
     return df
+
+
+def make_healthy_pullback(
+    seed: int = 2, pullback_pct: float = 6.0, pullback_days: int = 12, bounce_days: int = 4
+) -> pd.DataFrame:
+    """Long uptrend (rising 150-day MA, well above the recent pullback low)
+    that just pulled back through the 20/50-EMA zone on quiet volume — the
+    exact bar `narrative/correction.py` calls a 'Healthy Pullback' but that
+    monitor.py's old EMA-stack-alignment rule used to force an EXIT on
+    (plan 11 step 20). Volume is deliberately damped on the dip (the
+    'healthy' tell) and the decline stops a few sessions before the last
+    bar so the current close isn't the rolling-window's own low (which
+    would otherwise trip the weak-support veto)."""
+    rng = np.random.default_rng(seed)
+    days = 400
+    rets = rng.normal(0.0013, 0.009, days)
+    close = 500 * np.exp(np.cumsum(rets))
+    peak_idx = days - pullback_days - 1
+    peak = close[peak_idx]
+    decline_len = pullback_days - bounce_days
+    decline = peak * (1 - pullback_pct / 100 * np.linspace(0.1, 1.0, decline_len))
+    bottom = decline[-1]
+    bounce = bottom * (1 + 0.003 * np.arange(1, bounce_days + 1))
+    close[peak_idx + 1 : peak_idx + 1 + decline_len] = decline
+    close[peak_idx + 1 + decline_len :] = bounce
+    spread = np.abs(rng.normal(0.004, 0.0015, days))
+    volume = 1_000_000 * np.exp(rng.normal(0, 0.15, days))
+    volume[peak_idx + 1 :] *= 0.6  # quiet volume on the dip
+    idx = pd.bdate_range(end="2026-07-31", periods=days)
+    return pd.DataFrame(
+        {
+            "open": np.concatenate([[500], close[:-1]]),
+            "high": close * (1 + spread),
+            "low": close * (1 - spread),
+            "close": close,
+            "volume": volume,
+        },
+        index=idx,
+    )
 
 
 @pytest.fixture

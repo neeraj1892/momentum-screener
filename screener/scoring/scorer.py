@@ -70,6 +70,7 @@ def volume_score(
     snapshot: dict,
     cfg,
     delivery_pct: float | None = None,
+    delivery_trend: str | None = None,
 ) -> tuple[float, list[str]]:
     v = cfg.volume
     reasons = []
@@ -154,6 +155,19 @@ def volume_score(
         else:
             parts.append(65)
 
+    # Delivery TREND (plan 11 step 34): a single day's delivery % is noisy;
+    # the 5d-vs-20d-average direction (`data/nse_provider.py::get_delivery_data`)
+    # is a steadier read on whether genuine-investment demand is building or
+    # fading. Additive to the level check above, not a replacement — "flat"
+    # carries no signal either way and is deliberately skipped (a genuinely
+    # unremarkable reading, not evidence of anything).
+    if delivery_trend == "rising":
+        parts.append(75)
+        reasons.append("delivery % trending up over the last month — building conviction")
+    elif delivery_trend == "falling":
+        parts.append(35)
+        reasons.append("delivery % trending down over the last month — waning conviction")
+
     return sum(parts) / len(parts), reasons
 
 
@@ -219,11 +233,12 @@ def composite_score(
     sector_rs_pct: float | None = None,
     universe_rs_values: dict[int, list[float]] | None = None,
     delivery_pct: float | None = None,
+    delivery_trend: str | None = None,
 ) -> dict:
     """Full weighted score with per-component breakdown and reasons."""
     t_score, t_reasons = trend_score(df, snapshot, cfg)
     m_score, m_reasons = momentum_score(snapshot, cfg)
-    v_score, v_reasons = volume_score(df, snapshot, cfg, delivery_pct)
+    v_score, v_reasons = volume_score(df, snapshot, cfg, delivery_pct, delivery_trend)
     rs_score, rs_reasons = relative_strength_score(
         snapshot, cfg, sector_rs_pct, universe_rs_values
     )
@@ -231,17 +246,6 @@ def composite_score(
     r_score, r_reasons = risk_quality_score(df, snapshot, cfg)
 
     w = cfg.scoring.weights
-    total = (
-        t_score * float(w.trend)
-        + m_score * float(w.momentum)
-        + v_score * float(w.volume)
-        + rs_score * float(w.relative_strength)
-        + f_score * float(w.fundamentals)
-        + r_score * float(w.risk)
-    )
-
-    from ..core.utils import grade
-
     components = {
         "trend": round(t_score, 1),
         "momentum": round(m_score, 1),
@@ -252,11 +256,31 @@ def composite_score(
     }
     weights = {k: float(w.get(k, 0)) for k in components}
 
+    # Fundamentals unavailable (fund={}: backtest/calibration simulations —
+    # point-in-time fundamentals aren't fetchable from free sources) would
+    # otherwise silently plug a constant neutral score in at full weight,
+    # landing on a different scale than a live scan's real-fundamentals
+    # score. Redistribute its weight pro-rata across the other components
+    # instead, and record which component set produced this score so
+    # attach_evidence can refuse to compare across scales.
+    fundamentals_available = bool(fund)
+    if not fundamentals_available:
+        fund_w = weights.pop("fundamentals")
+        remaining = sum(weights.values())
+        if remaining > 0:
+            weights = {k: v + v / remaining * fund_w for k, v in weights.items()}
+        weights["fundamentals"] = 0.0
+
+    total = sum(components[k] * weights[k] for k in components)
+
+    from ..core.utils import grade
+
     return {
         "total": round(total, 2),
         "grade": grade(total),
         "components": components,
         "weights": weights,
+        "fundamentals_available": fundamentals_available,
         "factor_contributions": {
             k: round(components[k] * weights[k], 2) for k in components
         },

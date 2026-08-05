@@ -100,20 +100,38 @@ _CHECK_LABELS = {
 }
 
 
+def _effective_check_weights(cfg) -> dict[str, float]:
+    """Plan 10 Phase 8: prefer the narrative-backtest artifact's fitted
+    per-factor weights when the `evidence` component cleared its holdout
+    gate; else the literature-prior `CHECK_WEIGHTS` above. `cfg=None`
+    (e.g. calls with no config in scope) also falls back to the prior."""
+    if cfg is None:
+        return CHECK_WEIGHTS
+    from .backtest import resolve_calibration
+
+    artifact = resolve_calibration(cfg)
+    if not artifact or not artifact.get("per_component_calibrated", {}).get("evidence"):
+        return CHECK_WEIGHTS
+    fitted = artifact.get("fit", {}).get("evidence", {}).get("weights")
+    if not fitted:
+        return CHECK_WEIGHTS
+    return {name: fitted.get(name, 0.0) for name in _CHECK_LABELS}
+
+
 def _run_checks(
-    checks, ctx: NarrativeContext, direction: str
+    checks, ctx: NarrativeContext, direction: str, weights: dict[str, float]
 ) -> tuple[list[str], list[dict], BlockResult]:
     passed = [name for name, fn in checks if fn(ctx)]
     reasons = [_CHECK_LABELS[name] for name in passed]
     branks = {name: (1.0 if name in passed else 0.0) for name, _ in checks}
-    weights = {name: CHECK_WEIGHTS.get(name, 1.0) for name, _ in checks}
-    block_score = evidence_score(branks, weights)
+    check_weights = {name: weights.get(name, 1.0) for name, _ in checks}
+    block_score = evidence_score(branks, check_weights)
     contributions = sorted(
         (
             {
                 "factor": name,
                 "label": _CHECK_LABELS[name],
-                "weight_pct": round(CHECK_WEIGHTS.get(name, 1.0) * 100),
+                "weight_pct": round(weights.get(name, 1.0) * 100),
                 "direction": direction,
             }
             for name in passed
@@ -136,17 +154,18 @@ def _signed(contrib: dict) -> str:
     return f"{contrib['label']} {sign}{contrib['weight_pct']}%"
 
 
-def build_evidence(ctx: NarrativeContext) -> dict:
+def build_evidence(ctx: NarrativeContext, cfg=None) -> dict:
+    weights = _effective_check_weights(cfg)
     bullish_reasons, bullish_contrib, bullish_block = _run_checks(
-        BULLISH_CHECKS, ctx, "bullish"
+        BULLISH_CHECKS, ctx, "bullish", weights
     )
     bearish_reasons, bearish_contrib, bearish_block = _run_checks(
-        BEARISH_CHECKS, ctx, "bearish"
+        BEARISH_CHECKS, ctx, "bearish", weights
     )
 
     branks = {"bullish": bullish_block.rank, "bearish": 1.0 - bearish_block.rank}
-    weights = {"bullish": 1.0, "bearish": 1.0}
-    combined = evidence_score(branks, weights)
+    combined_weights = {"bullish": 1.0, "bearish": 1.0}
+    combined = evidence_score(branks, combined_weights)
 
     weighted_evidence = [
         _signed(c)
@@ -164,4 +183,5 @@ def build_evidence(ctx: NarrativeContext) -> dict:
         "weighted_evidence": weighted_evidence,
         # clamped [5,95] — never a false-certain 0/100 (Phase 2 honesty cap)
         "evidence_score": round(min(95.0, max(5.0, combined * 100)), 1),
+        "calibrated": weights is not CHECK_WEIGHTS,
     }

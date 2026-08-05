@@ -67,6 +67,7 @@ class Strategy(ABC):
         return {
             "symbol": features["symbol"],
             "industry": features.get("industry", ""),
+            "status": "candidate",
             "strategy": self.name,
             "strategy_label": self.label,
             "horizon": self.horizon,
@@ -98,8 +99,8 @@ def register(cls: type) -> type:
 def build_strategies(cfg: Config) -> dict[str, Strategy]:
     """Instantiate strategies enabled in config."""
     # importing registers them
-    from . import (breakout, intraday, mean_reversion, momentum,  # noqa: F401
-                   swing, trend_following, value)
+    from . import (breakout, compounder, intraday, mean_reversion,  # noqa: F401
+                   momentum, swing, trend_following, value)
     out = {}
     sconf = cfg.get("strategies")
     for name, cls in sorted(STRATEGY_REGISTRY.items()):

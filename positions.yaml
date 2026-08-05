@@ -1,7 +1,24 @@
 positions:
-- symbol: SUNPHARMA
-  entry_price: 1991.0
-  entry_date: '2026-07-31'
 - symbol: EMCURE
-  entry_price: 1966.0
-  entry_date: '2026-08-03'
+  entry_price: 1984.0
+  entry_date: '2026-08-04'
+- symbol: ASTERDM
+  entry_price: 830.0
+  entry_date: '2026-08-05'
+- symbol: AJANTPHARM
+  entry_price: 3453.0
+  entry_date: '2026-08-05'
+- symbol: RADICO
+  entry_price: 4330.0
+  entry_date: '2026-07-31'
+- symbol: SAILIFE
+  entry_price: 1363.0
+  entry_date: '2026-08-05'
+- symbol: SUNPHARMA
+  entry_price: 1989.0
+  entry_date: '2026-07-29'
+  tranches:
+  - qty: null
+    price: 1989.0
+    date: '2026-07-29'
+    note: ''

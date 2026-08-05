@@ -115,6 +115,7 @@ identical quantitative standards for every source.</div>
 </div>
 <div id="preview"></div>
 
+<script src="plain.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
@@ -125,32 +126,6 @@ const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'
   'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
 const HEALTH_CLASS = {'Still attractive':'g','Improved':'g','Neutral':'n',
   'Too extended':'a','Deteriorated':'r','Expired':'r','Already achieved target':'b'};
-
-// Plain-language glossary for jargon verdicts/health/components/reasons.
-// Display-only — never mutates underlying scores/data, just relabels the view.
-const GLOSSARY = {
-  verdict: {
-    'Too Late': 'Already ran up — entry looks late',
-    'Wait for Pullback': 'Good stock, wait for a dip',
-    'Accumulate': 'Buy gradually',
-    'Watchlist': 'Keep an eye on it',
-    'Expired': 'Too old to act on — skip it',
-  },
-  health: {
-    'Too extended': 'Stretched — risen a lot fast',
-    'Deteriorated': 'Weaker than when recommended',
-    'Still attractive': 'Still looks good',
-    'Expired': 'Call is stale for its type',
-  },
-  component: {
-    'market_compatibility': 'Fits current market?',
-    'relative_strength': 'Beating the index?',
-    'technical': 'Chart trend',
-    'momentum': 'Recent strength',
-  },
-};
-const gloss = (cat, key) => (GLOSSARY[cat] && GLOSSARY[cat][key]) || key;
-const componentLabel = k => GLOSSARY.component[k] || k.replace(/_/g,' ');
 
 const numFilter = key => `<input type="number" placeholder="min" value="${FILTERS[key]}" style="width:100%" onchange="FILTERS.${key}=this.value; render(STATE)">`;
 const FILTER_UI = {
@@ -165,59 +140,6 @@ const FILTER_UI = {
   verdict: () => `<select style="width:100%" onchange="FILTERS.verdict=this.value; render(STATE)">
     <option value="">All</option>${Object.keys(VERDICT_CLASS).map(k=>`<option value="${k}" ${FILTERS.verdict===k?'selected':''}>${gloss('verdict',k)}</option>`).join('')}</select>`,
 };
-const reasonText = s => !s ? s : s
-  .replace(/^(.+?) \((.+?)-style\) in (.+?) \/ (.+?) -> (\d+)\/100$/,
-    'The source originally flagged this as a "$1" call (a $2-style approach) — right now the broader market is in a "$3" trend with "$4" volatility, which is why it only fits the current market $5/100 (this is separate from the verdict below)')
-  .replace(/price above rising 20\/50\/200 EMA stack/g, "it's trading above its short, medium and long-term average lines, which are all sloping upward — a textbook uptrend")
-  .replace(/price below 20 EMA/g, "it's trading below its 20-day average price — a short-term warning sign")
-  .replace(/price below 50 EMA/g, "it's trading below its 50-day average price — a medium-term warning sign")
-  .replace(/price below 200 EMA/g, "it's trading below its 200-day average price — a long-term warning sign")
-  .replace(/EMAs not aligned 20>50>200/g, "its short, medium and long-term average lines aren't stacked the way they would be in a healthy uptrend")
-  .replace(/higher highs/g, 'each recent peak has topped the last one')
-  .replace(/higher lows/g, "each dip has held above the previous one — buyers stepping in earlier each time")
-  .replace(/50 EMA rising/g, "its 50-day average trend line is pointing up")
-  .replace(/RSI (\d+) in ideal (\d+)-(\d+) band/g, 'its momentum gauge (RSI $1) is in the sweet spot — not overheated, not weak')
-  .replace(/ADX (\d+) confirms trend strength/g, 'the trend-strength reading (ADX $1) shows this is a real trend, not just noise')
-  .replace(/MACD above signal with positive histogram/g, "its trend-following indicator (MACD) is pointing up")
-  .replace(/20-day ROC ([\d.-]+)% — steady, not parabolic/g, "it's gained $1% over the last 20 days — a steady climb, not a risky spike")
-  .replace(/relative volume ([\d.]+)x \(expansion\)/g, 'trading volume is running $1x normal — more people are piling in')
-  .replace(/relative volume ([\d.]+)x building/g, 'trading volume is starting to pick up ($1x normal)')
-  .replace(/OBV rising \(accumulation\)/g, 'the volume trend shows steady buying pressure building underneath')
-  .replace(/up\/down volume ratio ([\d.]+)/g, 'buying volume has outweighed selling volume ($1x)')
-  .replace(/sector outperforming Nifty by ([\d.]+)% over (\d+) sessions/g, "its sector as a whole is beating the market by $1% over the last $2 trading days")
-  .replace(/outperforming Nifty by ([\d.]+)% over (\d+) sessions/g, "it's beaten the overall market by $1% over the last $2 trading days")
-  .replace(/sector lagging Nifty by ([\d.]+)%/g, 'its sector as a whole is lagging the broader market by $1%')
-  .replace(/low beta ([\d.]+)/g, 'it moves less sharply than the market (beta $1) — relatively steady')
-  .replace(/controlled 6-month drawdown \(([\d.-]+)%\)/g, 'over the last 6 months its worst dip was a manageable $1%')
-  .replace(/stable ATR/g, "its day-to-day price swings have been steady, not erratic")
-  .replace(/extended ([\d.]+)% above 50 EMA \(max (\d+)%\)/g, "it's run up $1% above its 50-day average — beyond the usual $2% comfort zone, so it may be due a pause")
-  .replace(/parabolic: \+(\d+)% in 20 sessions/g, "it's shot up $1% in just the last 20 trading days — a spike like that can reverse fast")
-  .replace(/exhausted gap-up of ([\d.]+)% not held/g, "it jumped $1% at the open on a big day but couldn't hold those gains — a caution sign")
-  .replace(/RSI (\d+) above hard cap (\d+)/g, 'its momentum gauge (RSI $1) has pushed into overbought territory (above $2)')
-  .replace(/beta (\d+(?:\.\d+)?) above cap (\d+(?:\.\d+)?)/g, 'it swings $1x as hard as the market — more than the $2x comfort limit')
-  .replace(/ATR ([\d.]+)% of price too volatile/g, 'its daily price swings ($1% of price) are too wild for comfort')
-  .replace(/sitting on weak\/undefined support/g, "there's no solid price floor nearby to cushion a further drop")
-  .replace(/distribution days/g, 'heavy selling days')
-  .replace(/MFE\/MAE/g, 'best/worst it reached after the call');
-
-function volatilityStory(atrPct) {
-  if (atrPct == null) return "volatility data isn't available";
-  if (atrPct < 1.5) return `it moves fairly calmly day to day (about ${fmt(atrPct)}% average daily swing)`;
-  if (atrPct < 3) return `it has fairly normal day-to-day swings (about ${fmt(atrPct)}% on average)`;
-  return `it can swing hard day to day (about ${fmt(atrPct)}% average daily move) — size any position accordingly`;
-}
-
-function earningsStory(qr) {
-  if (!qr) return "There's no fresh quarterly data to go on here";
-  const bits = [];
-  if (qr.revenue_yoy_pct != null) bits.push(`revenue ${qr.revenue_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.revenue_yoy_pct))}%`);
-  if (qr.profit_yoy_pct != null) bits.push(`net profit ${qr.profit_yoy_pct>=0?'grew':'fell'} ${fmt(Math.abs(qr.profit_yoy_pct))}%`);
-  const body = bits.length ? `In the most recent quarter, ${bits.join(' and ')}, both versus a year earlier`
-                           : "The latest quarterly numbers didn't show a clear direction";
-  return qr.user_provided
-    ? `${body} (figures you corrected${qr.note?` — ${qr.note}`:''})`
-    : `${body} <span class="reasons">(via Yahoo Finance — this can diverge from official filings, especially for banks/NBFCs; correct it below if you spot a mismatch)</span>`;
-}
 
 function quarterlyOverrideForm(rec) {
   const mq = rec.manual_quarterly || {};

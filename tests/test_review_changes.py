@@ -95,6 +95,33 @@ def test_circuit_breaker_triggers_on_drawdown(rcfg):
     assert streak["active"] and "consecutive" in streak["reason"]
 
 
+def test_circuit_breaker_exempts_core_book(rcfg):
+    """Plan 11 step 25: the core book is never blocked or shrunk by a
+    trading-book losing streak."""
+    dd = circuit_breaker_status(rcfg.risk_engine,
+                                [-3.0, -4.0, -2.5, -1.5], book="trading")
+    assert dd["active"]
+    exempt = circuit_breaker_status(rcfg.risk_engine,
+                                    [-3.0, -4.0, -2.5, -1.5], book="core")
+    assert exempt["active"] is False and exempt["multiplier"] == 1.0
+
+
+def test_capital_pool_split_backward_compatible(rcfg):
+    """Decision 6: with only `capital` present (no core_capital/
+    trading_capital), the whole pool counts as the trading book, unchanged
+    from pre-Phase-3 behaviour; the core book gets nothing unless
+    core_capital is explicitly configured."""
+    from screener.core.risk import _capital_for_book
+
+    assert _capital_for_book(rcfg.risk_engine, "trading") == float(rcfg.risk_engine.capital)
+    assert _capital_for_book(rcfg.risk_engine, "core") == 0.0
+
+    split_cfg = load_config(overrides={"risk_engine": {"core_capital": 400000,
+                                                        "trading_capital": 600000}})
+    assert _capital_for_book(split_cfg.risk_engine, "trading") == 600000
+    assert _capital_for_book(split_cfg.risk_engine, "core") == 400000
+
+
 def test_breaker_scales_portfolio_sizing(rcfg):
     risk = RiskEngine(rcfg)
     cand = [{"symbol": "A", "industry": "IT", "strategy": "momentum",

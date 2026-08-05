@@ -1,6 +1,11 @@
 # Copy to positions.yaml and keep it updated with what you actually hold.
 # stop_loss and target are optional — defaults are entry -4% / +8%
 # (backtest.stop_pct / target_pct in config.yaml).
+# book: "trading" (default, omit the field) or "core" — two independent
+# rulebooks (plan 11 step 25). "trading" positions run the R-based momentum
+# ladder in monitor.py; "core" positions run stage_trail (step 26): no
+# holding-period clock, exited only by a weekly close below the 150-day MA
+# or a Stage 4 classification.
 positions:
   - symbol: RELIANCE
     entry_price: 2905.50
@@ -10,3 +15,7 @@ positions:
   - symbol: TVSMOTOR
     entry_price: 2410.00
     entry_date: 2026-07-22
+  - symbol: HDFCBANK
+    entry_price: 1650.00
+    entry_date: 2025-01-10
+    book: core             # long-term conviction holding — stage_trail exit

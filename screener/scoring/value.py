@@ -22,9 +22,27 @@ from ..indicators.engine import ema
 from ..core.utils import clamp as _clamp
 
 
-def value_vetoes(df: pd.DataFrame, snapshot: dict, fund: dict, cfg) -> list[str]:
+def sector_pe_max(industry: str, cfg) -> float:
+    """Sector-relative PE cap (plan 11 step 31) — `value.pe_max` used to be
+    a single 35x ceiling for every industry, which either let expensive
+    growth sectors run further than the value strategy should tolerate, or
+    unfairly excluded structurally lower-multiple sectors (banks/NBFCs).
+    `value.pe_max_by_sector` in config.yaml overrides the base `pe_max` per
+    industry (case-insensitive, matching the NSE `industry` string already
+    in hand); industries with no override keep the base cap."""
+    v = cfg.value
+    overrides = v.get("pe_max_by_sector", {})
+    industry_key = (industry or "").strip().lower()
+    override = overrides.get(industry_key) if hasattr(overrides, "get") else None
+    return float(override) if override is not None else float(v.pe_max)
+
+
+def value_vetoes(
+    df: pd.DataFrame, snapshot: dict, fund: dict, cfg, industry: str = ""
+) -> list[str]:
     """Hard rejections for the value path."""
     v = cfg.value
+    pe_max = sector_pe_max(industry, cfg)
     vetoes: list[str] = []
     dd = snapshot["dist_to_52w_high_pct"]
 
@@ -45,8 +63,8 @@ def value_vetoes(df: pd.DataFrame, snapshot: dict, fund: dict, cfg) -> list[str]
         vetoes.append(f"ATR {snapshot['atr_pct']:.1f}% — too volatile")
 
     pe = fund.get("pe")
-    if pe is not None and pe > float(v.pe_max):
-        vetoes.append(f"PE {pe:.0f} above cap {float(v.pe_max):.0f}")
+    if pe is not None and pe > pe_max:
+        vetoes.append(f"PE {pe:.0f} above cap {pe_max:.0f}")
     margin = fund.get("profit_margin")
     if margin is not None and margin <= 0:
         vetoes.append("loss-making")
@@ -60,6 +78,7 @@ def value_score(
     df: pd.DataFrame, snapshot: dict, fund: dict, industry: str, cfg
 ) -> dict:
     v = cfg.value
+    pe_max = sector_pe_max(industry, cfg)
 
     # Quality: reuse the fundamental engine (0-100, neutral on missing).
     q_score, q_pos, q_neg = fundamental_score(fund, industry, cfg)
@@ -74,9 +93,7 @@ def value_score(
         cheap_parts.append(100)
         cheap_reasons.append(f"PE {pe:.1f}")
     else:
-        cheap_parts.append(
-            _clamp(100 - (pe - 20) * (100 / (float(v.pe_max) * 1.5 - 20)))
-        )
+        cheap_parts.append(_clamp(100 - (pe - 20) * (100 / (pe_max * 1.5 - 20))))
     dd = snapshot["dist_to_52w_high_pct"]
     lo, hi = float(v.min_drawdown_pct), float(v.max_drawdown_pct)
     sweet_lo, sweet_hi = lo + 5, hi - 15  # e.g. 25-45%

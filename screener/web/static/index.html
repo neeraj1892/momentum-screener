@@ -31,9 +31,13 @@
   th { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
   tr:last-child td { border-bottom:0; }
   .badge { padding:2px 9px; border-radius:20px; font-size:11px; font-weight:700; }
-  .HOLD{background:transparent;color:var(--dim)} .BOOK{background:transparent;color:var(--dim)}
+  .HOLD{background:transparent;color:var(--dim)} .BOOK{background:#1c2e1a;color:var(--green)}
   .WARN{background:#3a2c10;color:var(--amber)} .REDUCE{background:#3a2c10;color:var(--amber)}
   .EXIT{background:#3b1a1c;color:var(--red)} .ERROR{background:#3b1a1c;color:var(--red)}
+  .BOOK-HALF{background:#1c2e1a;color:var(--green)} .MOVE-STOP-TO-ENTRY{background:#1c2e1a;color:var(--green)}
+  .TRIGGERED{background:#1c2e1a;color:var(--green)} .APPROACHING{background:#3a2c10;color:var(--amber)}
+  .INVALIDATED{background:#3b1a1c;color:var(--red)} .EXPIRED{background:transparent;color:var(--dim)}
+  .WATCHING{background:transparent;color:var(--dim)}
   .n{background:transparent;color:var(--dim)}
   .pos{color:var(--green)} .neg{color:var(--red)}
   .reasons{color:var(--dim); font-size:13px}
@@ -72,6 +76,7 @@
   .chip .up { color:#0a0; } .chip .down { color:#c33; }
   .chips.diverge .chip { border-color:#c80; }
   .conflict-note { font-size:12px; color:#c80; margin-bottom:6px; }
+  .thesis-card { font-size:13px; color:var(--text); background:var(--bg); border-radius:8px; padding:8px 10px; margin-bottom:6px; }
   .narr-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px,1fr)); gap:6px 18px; font-size:12px; color:var(--dim); margin-top:6px; }
   .narr-grid b { color:var(--text); }
 </style>
@@ -82,19 +87,36 @@
   <a href="/reco">Recommendation Analyzer</a>
 </nav>
 <h1>Momentum Screener</h1>
+<div style="background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:12px; color:var(--dim);">
+  ⚠ Quantitative analysis, not investment advice — any pick can lose money. Position sizing and final judgement are yours. See README.md § "Honesty &amp; Limitations" before trusting any number with real money.
+</div>
 <div class="bar" id="meta">
   <span title="Number of open positions with a fresh verdict">Positions checked: <span id="meta-monitor">loading…</span></span>
   <span title="When the last full scan for top picks completed">Last scan: <span id="meta-scan">loading…</span></span>
   <span title="Whether a scan is currently running in the background">Scan state: <span id="meta-state">loading…</span></span>
 </div>
+<div id="scan-error-banner" style="display:none; background:#3b1a1c; color:var(--red); border-radius:8px; padding:8px 12px; margin-bottom:10px;"></div>
+
+<div id="onboarding-card" style="display:none; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:14px;">
+  <b>Start here</b>
+  <ol style="margin:8px 0 0 18px; padding:0;">
+    <li>Click <b>"Find new picks (full scan)"</b> below — the first run scans the whole market and takes about 10-20 minutes.</li>
+    <li>Read the picks it finds (momentum and value sections below) — each shows a grade, entry zone, stop, targets, and how many shares to buy.</li>
+    <li>When you actually buy something, click "I bought this" on that pick (or add it manually further down) so the screener can track it for you.</li>
+  </ol>
+</div>
 
 <div class="bar">
-  <button id="btn-update" onclick="refresh(false)">Update now</button>
-  <button id="btn-fresh" class="ghost" onclick="refresh(true)">Update (force fresh data)</button>
-  <button id="btn-scan" class="ghost" onclick="scan()">Run full scan</button>
+  <button id="btn-update" onclick="refresh(false)">Refresh my positions</button>
+  <button id="btn-fresh" class="ghost" onclick="refresh(true)">Re-download prices</button>
+  <button id="btn-scan" class="ghost" onclick="scan()">Find new picks (full scan)</button>
   <button class="ghost" onclick="toggleSettings()">⚙ Settings</button>
+  <button class="ghost" onclick="toggleAdvanced()">Advanced ▾</button>
   <span id="status"></span>
 </div>
+
+<h2 title="One combined read of whether today is a day to put on new risk — regime, breadth, index distribution days, a follow-through-day flag, and the circuit breaker">Trade today?</h2>
+<div id="trade-today"></div>
 
 <h2 title="The overall trend/volatility backdrop the screener uses to decide which strategy (momentum vs. value) to run">Market regime</h2>
 <div class="sub" id="regime-detected"></div>
@@ -110,6 +132,9 @@
   <span id="scan-status-badge" class="badge n"></span>
   <button id="btn-reuse" class="ghost" style="display:none" onclick="reuseLastScan()"></button>
 </div>
+
+<h2 title="NSE sectoral indices ranked against each other over three lookback windows (21/63/126 sessions) — rank change between the shortest and longest window classifies each sector into a standard rotation quadrant (plan 11 step 32)">Sector rotation</h2>
+<div id="sector-table"></div>
 <div class="sub" id="regime-warning"></div>
 
 <div id="settings-panel" style="display:none">
@@ -123,14 +148,44 @@
 </div>
 
 <h2>Open positions</h2>
+<div class="sub" id="verdict-legend"></div>
+<div class="sub" id="closed-summary"></div>
+<div id="held-pullbacks"></div>
 <div id="positions"></div>
 <form class="add" onsubmit="addPos(event)">
   <input id="f-sym" placeholder="SYMBOL" required>
   <input id="f-price" placeholder="entry price" type="number" step="0.01" required>
+  <input id="f-qty" placeholder="qty (opt)" type="number" step="1">
   <input id="f-date" placeholder="entry date" type="date" required>
   <input id="f-stop" placeholder="stop (opt)" type="number" step="0.01">
   <input id="f-target" placeholder="target (opt)" type="number" step="0.01">
+  <select id="f-book" title="trading (default): R-based momentum ladder. core: long-term conviction book, stage_trail exit only (plan 11 step 25).">
+    <option value="">trading (default)</option>
+    <option value="core">core (long-term)</option>
+  </select>
   <button>Add position</button>
+</form>
+
+<h2 title="Cost basis / market value / unrealized P&L / XIRR / dividend income / allocation % (plan 11 step 27)">Portfolio</h2>
+<div id="portfolio"></div>
+
+<h2 title="Symbols you're waiting on, not yet a position">Watchlist</h2>
+<div class="sub">TRIGGERED when price crosses your trigger (and clears the volume filter, if one is set) &middot;
+APPROACHING within 1% of it &middot; INVALIDATED if the stop breaks before the trigger fires &middot;
+EXPIRED once the cancel-by date passes without a trigger.</div>
+<div id="watchlist"></div>
+<form class="add" onsubmit="addWatch(event)">
+  <input id="w-sym" placeholder="SYMBOL" required>
+  <input id="w-trigger" placeholder="trigger price" type="number" step="0.01" required>
+  <select id="w-type">
+    <option value="cross_above">breakout above</option>
+    <option value="cross_below">breakdown below</option>
+  </select>
+  <input id="w-stop" placeholder="invalidation stop (opt)" type="number" step="0.01">
+  <input id="w-target" placeholder="target (opt)" type="number" step="0.01">
+  <input id="w-volmult" placeholder="vol multiple (opt)" type="number" step="0.1">
+  <input id="w-by" placeholder="cancel-by date (opt)" type="date">
+  <button>Watch this</button>
 </form>
 
 <h2>Momentum picks</h2>
@@ -253,7 +308,22 @@
 <div id="scan-history"></div>
 </details>
 
+<div id="advanced-panel" style="display:none">
+<details><summary><h2 style="display:inline">Narrative backtest (research)</h2></summary>
+<div class="sub">Point-in-time replay validating the Stage + Wave narrative engine (plan 10). A deliberate, human-reviewed run — never triggered automatically by a scan.</div>
+<div style="margin:8px 0">
+  Years: <input id="nb-years" type="number" step="0.5" min="1" style="width:70px">
+  Symbols (optional, comma-separated): <input id="nb-symbols" type="text" style="width:220px" placeholder="e.g. RELIANCE,TCS">
+  <button class="ghost" onclick="runNarrativeBacktest('report')">Run report (read-only)</button>
+  <button class="ghost" onclick="runNarrativeBacktest('fit')">Run fit &amp; gate</button>
+</div>
+<span id="nb-status-badge" class="badge n"></span>
+<div id="nb-result"></div>
+</details>
+</div>
+
 <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script src="plain.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 
@@ -349,10 +419,54 @@ async function toggleChart(id, symbol, stop, t1, t2, entry) {
 const fmt = n => n==null ? '—' : Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
 
 const REGIME_INTERPRETATION = {
+  // coarse (auto-detected) labels
   'bull': 'Uptrend — momentum favored',
   'caution': 'Choppy — be selective',
   'bear': 'Downtrend — value/defensive favored',
+  // the 5 dropdown override labels (regime.py's _TREND_TO_LEGACY classes)
+  'strong bull': 'Strong uptrend — momentum favored',
+  'sideways': 'Choppy, no clear trend — be selective (momentum stays active)',
+  'correction': 'Pulling back within a larger trend — be selective (momentum stays active)',
 };
+
+function renderTradeToday(tt) {
+  const el = $('trade-today');
+  if (!tt) { el.innerHTML = '<div class="empty">No scan run yet.</div>'; return; }
+  const badge = tt.new_entries_allowed
+    ? '<span class="badge BOOK">NEW ENTRIES OK</span>'
+    : '<span class="badge EXIT">NEW ENTRIES PAUSED</span>';
+  const ftd = tt.follow_through_day || {};
+  el.innerHTML = `<div class="legend">
+    ${badge}
+    &nbsp; Regime: <b>${(tt.regime_label||'').toUpperCase()}</b> / ${(tt.regime_mode||'').toUpperCase()}
+    &nbsp;|&nbsp; Breadth: <b>${tt.breadth_pct!=null?tt.breadth_pct+'%':'n/a'}</b>
+    &nbsp;|&nbsp; Index distribution days: <b>${tt.distribution_days}</b> (block at ${tt.distribution_days_block})
+    &nbsp;|&nbsp; Follow-through day: <b>${ftd.detected?`yes (${ftd.date}, day ${ftd.rally_day})`:'no'}</b>
+    &nbsp;|&nbsp; Circuit breaker: <b>${tt.circuit_breaker && tt.circuit_breaker.active ? 'ACTIVE' : 'off'}</b>
+    <br><span class="reasons">${(tt.reasons||[]).join(' · ')}</span>
+  </div>`;
+}
+
+function renderSectorTable(rows) {
+  const el = $('sector-table');
+  if (!rows || !rows.length) { el.innerHTML = '<div class="empty">No sector data yet (run a scan).</div>'; return; }
+  const quadrantClass = { leading: 'BOOK', weakening: 'amber', lagging: 'EXIT', improving: 'HOLD' };
+  const body = rows.map(r => {
+    const cls = quadrantClass[r.quadrant] || '';
+    return `<tr>
+      <td>${r.rank}</td>
+      <td>${r.sector}</td>
+      <td>${r.percentile_short!=null?r.percentile_short.toFixed(0):'-'}</td>
+      <td>${r.percentile_long!=null?r.percentile_long.toFixed(0):'-'}</td>
+      <td>${r.rank_change>=0?'+':''}${r.rank_change}</td>
+      <td><span class="badge ${cls}">${r.quadrant}</span></td>
+    </tr>`;
+  }).join('');
+  el.innerHTML = `<table><thead><tr>
+    <th>Rank</th><th>Sector</th><th>Percentile (short window)</th>
+    <th>Percentile (long window)</th><th>Rank change</th><th>Quadrant</th>
+  </tr></thead><tbody>${body}</tbody></table>`;
+}
 
 function renderRegime(detected, overridden) {
   if (!detected) { $('regime-detected').textContent = 'No scan run yet.'; $('regime-warning').textContent = ''; return; }
@@ -367,16 +481,37 @@ async function load() {
   const s = await (await fetch('/api/state')).json();
   $('meta-monitor').textContent = s.last_monitor || 'never';
   $('meta-scan').textContent = s.last_scan || 'never';
-  $('meta-state').textContent = s.scan_running ? 'SCAN RUNNING…' : 'idle';
+  if (s.scan_running) {
+    const p = s.scan_progress;
+    $('meta-state').textContent = p ? `scanning… ${p.scanned}/${p.total}` : 'SCAN RUNNING…';
+  } else {
+    $('meta-state').textContent = 'idle';
+  }
   $('btn-scan').disabled = s.scan_running;
   $('regime-override').disabled = s.scan_running;
+  $('onboarding-card').style.display = s.last_scan ? 'none' : '';
+  const errBanner = $('scan-error-banner');
+  if (s.last_scan_error) {
+    errBanner.style.display = '';
+    errBanner.textContent = `⚠ Last scan failed: ${s.last_scan_error}`;
+  } else {
+    errBanner.style.display = 'none';
+    errBanner.textContent = '';
+  }
+  renderTradeToday(s.trade_today);
+  renderSectorTable(s.sector_table);
   renderRegime(s.detected_regime, s.regime_overridden);
   if (s.regime_overridden && s.detected_regime && s.regime && s.regime.mode !== s.detected_regime.mode) {
     $('regime-warning').innerHTML = `<span style="color:var(--amber)">⚠ Picks below are forced to your selected regime (${s.regime.label.toUpperCase()} / ${s.regime.mode.toUpperCase()}). This is NOT what the market is currently showing (auto-detected: ${s.detected_regime.label.toUpperCase()} / ${s.detected_regime.mode.toUpperCase()}). Switch to Auto-detect to follow the market.</span>`;
   } else {
     $('regime-warning').textContent = '';
   }
+  renderVerdictLegend();
+  renderClosedSummary(s.closed_positions);
+  renderHeldPullbacks(s.held_pullback_opportunities);
   renderPositions(s.monitor, s.positions_raw);
+  loadPortfolio();
+  renderWatchlist(s.watchlist_results, s.watchlist_raw);
   renderPicks(s.picks);
   lastStageBuckets = s.stage_buckets || {};
   renderStage();
@@ -387,6 +522,8 @@ async function load() {
   loadHistory();
   checkScanStatus();
   loadScanHistory();
+  checkNarrativeBacktestStatus();
+  return s;
 }
 
 async function checkScanStatus() {
@@ -433,43 +570,152 @@ async function loadScanHistory() {
   } catch(e) { /* scan history endpoint absent in older sessions */ }
 }
 
+function renderVerdictLegend() {
+  $('verdict-legend').innerHTML =
+    '<span class="badge HOLD">HOLD</span> keep holding &nbsp; ' +
+    '<span class="badge MOVE-STOP-TO-ENTRY">MOVE STOP TO ENTRY</span> +1R — move stop to breakeven &nbsp; ' +
+    '<span class="badge BOOK-HALF">BOOK HALF</span> target hit — book half, trail the rest &nbsp; ' +
+    '<span class="badge BOOK">BOOK</span> take profit — target reached &nbsp; ' +
+    '<span class="badge WARN">WARN</span>/<span class="badge REDUCE">REDUCE</span> trim or tighten the stop &nbsp; ' +
+    '<span class="badge EXIT">EXIT</span> get out';
+}
+
+function renderHeldPullbacks(opportunities) {
+  const el = $('held-pullbacks');
+  if (!opportunities || !opportunities.length) { el.innerHTML = ''; return; }
+  el.innerHTML = opportunities.map(o =>
+    `<div class="card" style="border-left:3px solid var(--green);padding:8px 12px;margin-bottom:6px">` +
+    `<b>${o.symbol}</b> — Add on Pullback <span class="reasons">(you hold this)</span>` +
+    (o.narrative_text ? `<div class="reasons">${o.narrative_text}</div>` : '') +
+    `</div>`
+  ).join('');
+}
+
+function renderClosedSummary(closed) {
+  const el = $('closed-summary');
+  if (!closed || !closed.length) { el.textContent = ''; return; }
+  const wins = closed.filter(c => c.realized_pnl_pct > 0).length;
+  const losses = closed.length - wins;
+  const withAmt = closed.filter(c => c.realized_pnl != null);
+  const net = withAmt.reduce((s,c) => s + c.realized_pnl, 0);
+  const netStr = withAmt.length ? `, net ${net>=0?'+':''}₹${fmt(net)}` : '';
+  el.textContent = `${closed.length} closed: ${wins}W/${losses}L${netStr}`;
+}
+
 function renderPositions(rows, raw) {
   if (!raw.length) { $('positions').innerHTML =
     '<div class="empty">No positions yet — add one below, or copy positions.example.yaml to positions.yaml.</div>'; return; }
   const bySym = Object.fromEntries((rows||[]).map(r=>[r.symbol,r]));
-  let h = '<table><tr><th>Stock</th><th>Verdict</th><th>Entry</th><th>Now</th><th>P&L</th><th>Stop</th><th>Target</th><th>Held / left</th><th>Why</th><th></th></tr>';
+  let h = '<table><tr><th>Stock</th><th>Verdict</th><th>Entry</th><th>Now</th><th>P&L</th><th>Stop</th><th>Target</th>' +
+    '<th title="Trading-book positions: sessions held / sessions left before the max holding period (forced EXIT at 0, unless target/stop already triggered). Core-book positions have no holding-period clock — this instead shows months held and the current chart stage (plan 11 step 26).">Held / left · Months held</th>' +
+    '<th>Why</th><th></th></tr>';
   for (const p of raw) {
     const sym = p.symbol.toUpperCase();
     const r = bySym[sym] || {};
+    const isCore = (r.book || p.book) === 'core';
     const pnl = r.pnl_pct;
+    const pnlAmt = p.qty && r.current_price!=null ? p.qty * (r.current_price - p.entry_price) : null;
+    const pnlAmtStr = pnlAmt!=null ? ` (${pnlAmt>=0?'+':''}₹${fmt(pnlAmt)})` : '';
+    const heldCell = isCore
+      ? `${r.months_held??'—'} mo${r.stage?` <span class="reasons">(Stage ${r.sub_stage||r.stage})</span>`:''}`
+      : `${r.sessions_held??'—'} / ${r.sessions_remaining??'—'}`;
     h += `<tr>
-      <td><b>${sym}</b></td>
+      <td><b>${sym}</b>${isCore?' <span class="reasons">(core)</span>':''}</td>
       <td>${r.verdict==='ERROR'
             ? `<span class="badge ERROR">ERROR</span><br><span class="reasons">${(r.reasons||['fetch failed'])[0]}</span>`
-            : (r.verdict?`<span class="badge ${r.verdict}">${r.verdict}</span>`:'<span class="reasons">pending…</span>')}</td>
-      <td>₹${fmt(p.entry_price)}<br><span class="reasons">${p.entry_date||''}</span></td>
+            : (r.verdict?`<span class="badge ${r.verdict.replace(/ /g,'-')}">${r.verdict}</span>${r.r_multiple!=null?` <span class="reasons">${r.r_multiple>=0?'+':''}${r.r_multiple}R</span>`:''}`:'<span class="reasons">pending…</span>')}</td>
+      <td>₹${fmt(p.entry_price)}<br><span class="reasons">${p.entry_date||''}${p.qty?` · ${p.qty} sh`:''}</span></td>
       <td>₹${fmt(r.current_price)}</td>
-      <td class="${pnl>0?'pos':pnl<0?'neg':''}">${pnl==null?'—':(pnl>0?'+':'')+fmt(pnl)+'%'}</td>
-      <td>₹${fmt(r.stop_loss ?? p.stop_loss)}</td>
-      <td>₹${fmt(r.target ?? p.target)}</td>
-      <td>${r.sessions_held??'—'} / ${r.sessions_remaining??'—'}</td>
+      <td class="${pnl>0?'pos':pnl<0?'neg':''}">${pnl==null?'—':(pnl>0?'+':'')+fmt(pnl)+'%'}${pnlAmtStr}</td>
+      <td>${p.stop_loss ? `₹${fmt(r.stop_loss ?? p.stop_loss)}` :
+        `<span style="color:var(--dim)" title="not set — using the default of entry −4% since this position has no explicit stop">₹${fmt(r.stop_loss)} (default)</span>`}</td>
+      <td>${p.target ? `₹${fmt(r.target ?? p.target)}` :
+        `<span style="color:var(--dim)" title="not set — using the default of entry +8% since this position has no explicit target">₹${fmt(r.target)} (default)</span>`}</td>
+      <td>${heldCell}</td>
       <td class="reasons">${(r.reasons||[]).join('<br>')}</td>
-      <td><button class="del" title="remove" onclick="delPos('${sym}')">✕</button></td>
+      <td><button class="ghost" title="record the sale and move to your closed-trade ledger" onclick="sellPos('${sym}')">I sold this</button>
+          <button class="del" title="remove (mistake) — no ledger entry" onclick="delPos('${sym}')">✕</button></td>
     </tr>`;
   }
   $('positions').innerHTML = h + '</table>';
 }
 
 const COL_HELP = {
-  'Grade': 'Overall quality score for this pick',
+  'Grade': 'Overall quality score for this pick, 0-100 rounded to a letter grade: A+ 90+, A 80-89, B+ 70-79, B 60-69, C+ 50-59, C 40-49, D below 40',
   'Buy zone': 'Suggested price range to enter',
   'Stop': 'Suggested price to exit if the trade goes wrong, to limit losses',
   'T1 / T2': 'Target 1 / Target 2: suggested prices to consider taking profit',
   'Upside': 'Potential percentage gain to the target',
   'R:R': 'Reward-to-risk: how many rupees you could gain for each rupee you’re risking',
   'Exit window': 'Suggested timeframe to exit the position',
+  'Shares': 'How many shares this position sizing suggests, based on your capital and risk-per-trade settings',
+  'Amount ₹': 'Total rupee value of buying this many shares at the current price',
+  'You risk ₹': 'Rupees you stand to lose if the stop-loss is hit — this is the honest downside, not a guarantee it stops there',
 };
-const PICK_COLS = ['#','Stock','Grade','Price','Buy zone','Stop','T1 / T2','Upside','R:R','Exit window',''];
+// Plain-language tooltips for the abbreviations packed into factorLine/evLine's
+// inline text (not table columns, so COL_HELP doesn't cover them).
+const TERM_HELP = {
+  'ATR': 'Average True Range — this stock’s typical daily price swing, as a % of price',
+  'β': 'Beta — how much this stock swings compared to the overall market (1.0 = same as the market)',
+  'ann.vol': 'Annualized volatility — how much the price bounces around over a year',
+  'ADTV': 'Average Daily Traded Value — how much rupee value trades hands per day (liquidity)',
+  'P(T1)': 'Historical probability this setup reached Target 1 before stopping out',
+  'EV': 'Expected Value — the historically averaged gain or loss per trade for setups like this one',
+};
+const termHelp = label => `<span title="${TERM_HELP[label]||''}">${label}</span>`;
+function renderWatchlist(rows, raw) {
+  if (!raw || !raw.length) { $('watchlist').innerHTML =
+    '<div class="empty">Nothing on the watchlist yet — click "watch this" on a pick or stage row, or add one below.</div>'; return; }
+  const byId = Object.fromEntries((rows||[]).map(r=>[r.id,r]));
+  let h = '<table><tr><th>Stock</th><th>Status</th><th>Trigger</th><th>Now</th><th>Stop</th><th>Target</th><th>Cancel by</th><th>Why</th><th></th></tr>';
+  for (const w of raw) {
+    const r = byId[w.id] || {};
+    h += `<tr>
+      <td><b>${w.symbol}</b></td>
+      <td>${r.status==='ERROR'
+            ? `<span class="badge ERROR">ERROR</span>`
+            : (r.status?`<span class="badge ${r.status}">${r.status}</span>`:'<span class="reasons">pending…</span>')}</td>
+      <td>₹${fmt(w.trigger)} <span class="reasons">(${w.trigger_type==='cross_below'?'breakdown':'breakout'})</span></td>
+      <td>${r.current_price!=null?'₹'+fmt(r.current_price):'—'}</td>
+      <td>${w.stop?`₹${fmt(w.stop)}`:'—'}</td>
+      <td>${w.target?`₹${fmt(w.target)}`:'—'}</td>
+      <td>${w.invalidate_by||'—'}</td>
+      <td class="reasons">${(r.reasons||[]).join('<br>')}</td>
+      <td><button class="del" title="stop watching" onclick="delWatch('${w.id}')">✕</button></td>
+    </tr>`;
+  }
+  $('watchlist').innerHTML = h + '</table>';
+}
+
+async function addWatch(ev) {
+  ev.preventDefault();
+  const body = {
+    symbol: $('w-sym').value,
+    trigger: +$('w-trigger').value,
+    trigger_type: $('w-type').value,
+    stop: $('w-stop').value ? +$('w-stop').value : null,
+    target: $('w-target').value ? +$('w-target').value : null,
+    volume_multiple: $('w-volmult').value ? +$('w-volmult').value : null,
+    invalidate_by: $('w-by').value || null,
+  };
+  const r = await fetch('/api/watchlist', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if (!r.ok) { alert('Could not add to watchlist'); return; }
+  ev.target.reset(); await load();
+}
+
+function watchThis(sym, trigger, triggerType) {
+  $('w-sym').value = sym;
+  $('w-trigger').value = trigger ?? '';
+  $('w-type').value = triggerType || 'cross_above';
+  $('w-sym').scrollIntoView({behavior:'smooth', block:'center'});
+}
+
+async function delWatch(id) {
+  await fetch('/api/watchlist/'+id, {method:'DELETE'}); await load();
+}
+
+const PICK_COLS =['#','Stock','Grade','Price','Buy zone','Stop','T1 / T2','Upside','R:R','Exit window','Shares','Amount ₹','You risk ₹',''];
 const MODE_EMPTY = {
   momentum: 'No momentum picks this scan — no stock is showing strong enough trend/relative strength right now.',
   value: 'No value picks this scan — either no stock is cheap enough on the quality/valuation screen right now, or fundamentals data is unavailable.',
@@ -505,13 +751,18 @@ function renderPicksMode(mode, picks) {
       <td>₹${fmt(t.target_1)} / ₹${fmt(t.target_2)}</td>
       <td>${t.expected_upside_pct}%</td><td>${t.reward_risk}</td>
       <td>${t.exit_window[0]} → ${t.exit_window[1]}${t.earnings_in_window?`<br><span style="color:var(--amber)">⚠ earnings ${t.earnings_in_window}</span>`:''}</td>
-      <td><button class="ghost" onclick="toggleChart('${id}','${p.symbol}',${t.stop_loss},${t.target_1},${t.target_2},${t.entry||t.current_price})">chart</button></td>
+      <td>${p.sizing?fmt(p.sizing.qty):'—'}</td>
+      <td>₹${p.sizing?fmt(p.sizing.position_value):'—'}</td>
+      <td>₹${p.sizing?fmt(p.sizing.capital_at_risk):'—'}</td>
+      <td><button class="ghost" onclick="toggleChart('${id}','${p.symbol}',${t.stop_loss},${t.target_1},${t.target_2},${t.entry||t.current_price})">chart</button>
+          <button class="ghost" onclick="buyThis('${p.symbol}',${t.current_price},${t.stop_loss},${t.target_1},${p.sizing?p.sizing.qty:'null'})">I bought this</button>
+          <button class="ghost" onclick="watchThis('${p.symbol}',${t.breakout_confirmation??t.current_price})">watch this</button></td>
     </tr>
-    <tr id="chartrow-${id}" style="display:none"><td></td><td colspan="10"><div id="chart-${id}" style="height:280px"></div></td></tr>
-    <tr><td></td><td colspan="10">
+    <tr id="chartrow-${id}" style="display:none"><td></td><td colspan="13"><div id="chart-${id}" style="height:280px"></div></td></tr>
+    <tr><td></td><td colspan="13">
       <details><summary class="reasons">details</summary>
         <div class="reasons">${MODE_LEAD[p.mode]||''}</div>
-        <div class="reasons">${(p.explanation.why_selected||[]).slice(0,3).join(' · ')}</div>
+        <div class="reasons">${(p.explanation.why_selected||[]).slice(0,3).map(reasonText).join(' · ')}</div>
         <div class="reasons">${factorLine(p)}</div>
         <div class="reasons">${evLine(p)}</div>
         <div class="reasons">${tqsLine(p)}</div>
@@ -529,9 +780,9 @@ function renderPicks(picks) {
 function factorLine(p) {
   const comp = p.score.components || {};
   const factors = Object.entries(comp).filter(([k])=>k!=='pattern_bonus')
-    .map(([k,v])=>`${k.replace(/_/g,' ')} <b>${Math.round(v)}</b>`).join(' · ');
+    .map(([k,v])=>`${componentLabel(k)} <b>${Math.round(v)}</b>`).join(' · ');
   const rm = p.risk_metrics;
-  const vol = rm ? ` &nbsp;|&nbsp; ATR ${rm.atr_pct}% · β ${rm.beta??'n/a'} · ann.vol ${rm.volatility_ann_pct}% · ADTV ₹${rm.adtv_crore} Cr` : '';
+  const vol = rm ? ` &nbsp;|&nbsp; ${termHelp('ATR')} ${rm.atr_pct}% · ${termHelp('β')} ${rm.beta??'n/a'} · ${termHelp('ann.vol')} ${rm.volatility_ann_pct}% · ${termHelp('ADTV')} ₹${rm.adtv_crore} Cr` : '';
   return 'factors: ' + factors + vol;
 }
 
@@ -551,7 +802,7 @@ function evLine(p) {
   const sign = ev.ev_pct >= 0 ? '+' : '';
   const col = ev.ev_pct >= 0 ? 'var(--green)' : 'var(--red)';
   const ci = ev.p_t1_ci_pct ? ` <span style="color:var(--dim)">[${ev.p_t1_ci_pct[0]}–${ev.p_t1_ci_pct[1]}%]</span>` : '';
-  return `evidence (n=${ev.n}, ${ev.note}): P(T1) <b>${ev.p_t1_pct}%</b>${ci} · P(T2) <b>${ev.p_t2_pct}%</b> · P(stop) ${ev.p_stop_pct}% · E[win] +${ev.avg_win_pct}% · E[loss] ${ev.avg_loss_pct}% · <b style="color:${col}">EV ${sign}${ev.ev_pct}%</b>`;
+  return `evidence (n=${ev.n}, ${ev.note}): ${termHelp('P(T1)')} <b>${ev.p_t1_pct}%</b>${ci} · P(T2) <b>${ev.p_t2_pct}%</b> · P(stop) ${ev.p_stop_pct}% · E[win] +${ev.avg_win_pct}% · E[loss] ${ev.avg_loss_pct}% · <b style="color:${col}">${termHelp('EV')} ${sign}${ev.ev_pct}%</b>`;
 }
 
 const STAGE_LABELS = {
@@ -618,7 +869,8 @@ function renderStage() {
         <td title="as of ${p.as_of||''}">₹${fmt(p.current_price)}</td>
         <td>₹${fmt(p.sma150)}</td>
         <td>${p.sma150_slope_pct>=0?'+':''}${fmt(p.sma150_slope_pct)}%</td>
-        <td class="reasons">${(p.reasons||[]).join('; ')}${p.momentum_trade_plan ? `<br>Momentum trade plan: buy ₹${fmt(p.momentum_trade_plan.buy_zone[0])}–${fmt(p.momentum_trade_plan.buy_zone[1])}, stop ₹${fmt(p.momentum_trade_plan.stop_loss)}, targets ₹${fmt(p.momentum_trade_plan.target_1)}/₹${fmt(p.momentum_trade_plan.target_2)}` : ''}</td>
+        <td class="reasons">${(p.reasons||[]).join('; ')}${p.momentum_trade_plan ? `<br>Momentum trade plan: buy ₹${fmt(p.momentum_trade_plan.buy_zone[0])}–${fmt(p.momentum_trade_plan.buy_zone[1])}, stop ₹${fmt(p.momentum_trade_plan.stop_loss)}, targets ₹${fmt(p.momentum_trade_plan.target_1)}/₹${fmt(p.momentum_trade_plan.target_2)}` : ''}
+          <br><button class="ghost" onclick="watchThis('${p.symbol}',${p.current_price})">watch this</button></td>
       </tr>`;
     }
     h += '</table></details>';
@@ -650,7 +902,8 @@ function onNarrSortKey(key) { narrSort = { key, dir: -1 }; renderNarrative(); }
 
 const _chip = (label, word) => {
   const cls = word === 'Uptrend' ? 'up' : (word === 'Downtrend' ? 'down' : '');
-  return `<span class="chip">${label}: <span class="${cls}">${word || 'Unknown'}</span></span>`;
+  const display = (!word || word === 'Unknown') ? 'insufficient history' : word;
+  return `<span class="chip">${label}: <span class="${cls}">${display}</span></span>`;
 };
 
 function renderNarrative() {
@@ -691,6 +944,10 @@ function renderNarrative() {
       ? n.weighted_evidence.map(esc).join('; ')
       : ('bullish: ' + ((n.bullish_evidence||[]).join('; ')||'none') + ' — bearish: ' + ((n.bearish_evidence||[]).join('; ')||'none'));
     const altHover = alts.length ? esc(`Alt: ${alts[0].label} (${alts[0].confidence_pct}%)`) : 'no strong alternate';
+    const reducers = (n.rating_rationale && n.rating_rationale.confidence_reducers) || [];
+    const opp = n.opportunity || {};
+    const ts = n.thesis_summary || {};
+    const whyStock = (n.why_this_stock || []).map(esc).join('; ');
     h += `<div class="narr-card">
       <div class="narr-head">
         <span class="sym">${n.symbol}</span>
@@ -703,10 +960,15 @@ function renderNarrative() {
         ${_chip('Short-term', n.trend_short)}
       </div>
       ${n.trend_conflict_note?`<div class="conflict-note">${esc(n.trend_conflict_note)}</div>`:''}
+      <div class="thesis-card">
+        <b>Thesis:</b> ${esc(ts.primary_thesis||'')}<br>
+        ${whyStock?`<b>Why this stock:</b> ${whyStock}<br>`:''}
+        <b>Portfolio role:</b> ${esc(n.portfolio_role||'')} · <b>Biggest risk:</b> ${esc(ts.biggest_risk||'n/a')}
+      </div>
       <div class="narr-grid">
         <span title="${esc(n.rating_rationale && n.rating_rationale.why || '')}"><b>Long-term structure:</b> ${n.rating||''}</span>
         <span><b>Stage &amp; Health:</b> ${STAGE_LABELS[n.stage]||'Unclassified'}${n.stage_health&&sh.stage_health!=null?` · health ${fmt(sh.stage_health)}`:''}</span>
-        <span title="${altHover}"><b>Elliott (heuristic):</b> ${esc(primary.label||n.primary_wave||'')} (${primary.confidence_pct!=null?primary.confidence_pct:'–'}%)</span>
+        <span title="${altHover}"><b>Wave leg (heuristic):</b> ${esc(primary.label||n.primary_wave||'')} (${primary.confidence_pct!=null?primary.confidence_pct:'–'}%)</span>
         <span><b>Next scenario:</b> ${top?`${top.name} (${fmt(top.probability)}%)`:'—'}</span>
         <span><b>Entry:</b> ${esc(n.entry||'')}</span>
         <span><b>Invalidation:</b> ${esc((n.invalidation_levels&&n.invalidation_levels.description)||'')}</span>
@@ -717,8 +979,10 @@ function renderNarrative() {
         <summary>Full read — scores, evidence, scenarios, playbook</summary>
         <div class="reasons">
           <b>Scores:</b> Confluence ${fmt(n.confluence_score)} · Evidence ${fmt(n.evidence_score)} · Narrative ${fmt(n.narrative_score)} · Risk ${fmt(n.risk_score)}<br>
-          <b>Stage health:</b> health ${fmt(sh.stage_health)} · trend-quality ${fmt(sh.trend_quality)} · base ${fmt(sh.base_quality)} · accumulation ${fmt(sh.accumulation_score)} · distribution-risk ${fmt(sh.distribution_risk)} · breakout-readiness ${fmt(sh.breakout_readiness)}<br>
+          <b>Stage health:</b> health ${fmt(sh.stage_health)} · trend-quality ${fmt(sh.trend_quality)} · base ${fmt(sh.base_quality)} · accumulation ${fmt(sh.accumulation_score)} · distribution-risk ${fmt(sh.distribution_risk)} · breakout-readiness ${fmt(sh.breakout_readiness)} · pullback-quality ${fmt(sh.pullback_quality)}<br>
           <b>Weighted evidence:</b> ${wev}<br>
+          ${reducers.length?`<b>Confidence reducers:</b> ${reducers.map(esc).join('; ')}<br>`:''}
+          ${opp.opportunity_rating?`<b>Current Opportunity:</b> ${esc(opp.opportunity_rating)} (score ${fmt(opp.opportunity_score)}, execution ${fmt(opp.execution_quality)}) — what would improve it: ${esc(opp.what_would_improve||'')}<br>`:''}
           <b>Narrative:</b> ${esc(n.narrative_text||'')}<br>
           <b>Scenarios:</b> ${scenarios}<br>
           <b>Change if:</b> ${cond||'n/a'}<br>
@@ -788,9 +1052,9 @@ async function loadHistory() {
         <td class="reasons">${o.note||''} ${o.date?`(${o.date})`:''}</td>
       </tr>
       <tr id="reasons-${i}" style="display:none"><td></td><td colspan="8" class="reasons">
-        <b>Why selected:</b> ${(p.reasons.why_selected||[]).join(' · ')||'—'}<br>
-        ${(p.reasons.why_now||[]).length?`<b>Why then:</b> ${p.reasons.why_now.join(' · ')}<br>`:''}
-        <b>Known risks at pick time:</b> ${(p.reasons.risks||[]).join(' · ')||'—'}<br>
+        <b>Why selected:</b> ${(p.reasons.why_selected||[]).map(reasonText).join(' · ')||'—'}<br>
+        ${(p.reasons.why_now||[]).length?`<b>Why then:</b> ${p.reasons.why_now.map(reasonText).join(' · ')}<br>`:''}
+        <b>Known risks at pick time:</b> ${(p.reasons.risks||[]).map(reasonText).join(' · ')||'—'}<br>
         <b>Regime at pick:</b> ${p.regime_at_pick||'—'} · exit window ${p.exit_window[0]||'—'} → ${p.exit_window[1]||'—'}
         ${o.t1_date?` · T1 reached ${o.t1_date}`:''}
         ${o.current_price?` · now ₹${fmt(o.current_price)}`:''}
@@ -840,26 +1104,151 @@ async function scan() {
   scanPolling = true;
   const poll = setInterval(async () => {
     try {
-      const s = await (await fetch('/api/state')).json();
+      const s = await load();  // refreshes the "scanning… N/total" counter and error banner live
       if (!s.scan_running) {
         clearInterval(poll);
         scanPolling = false;
         $('status').textContent = '';
-        await load();
       }
     } catch(e) {}
   }, 2000);
+}
+
+async function checkNarrativeBacktestStatus() {
+  const r = await (await fetch('/api/narrative-backtest/status')).json();
+  const badge = $('nb-status-badge');
+  if (r.running) {
+    badge.style.color = 'var(--amber)';
+    badge.textContent = 'Running… (this can take a while on a full 10y universe replay)';
+  } else if (r.last_result) {
+    const lr = r.last_result;
+    if (lr.error) {
+      badge.style.color = 'var(--red)';
+      badge.textContent = `Failed at ${lr.generated_at}: ${lr.error}`;
+    } else {
+      badge.style.color = 'var(--green)';
+      badge.textContent = `${lr.mode} done at ${lr.generated_at} · ${lr.n_symbols} symbols · ${lr.n_rows} rows`;
+    }
+    renderNarrativeBacktestResult(lr);
+  } else {
+    badge.style.color = 'var(--dim)';
+    badge.textContent = 'Not run yet';
+  }
+  return r.running;
+}
+
+function renderNarrativeBacktestResult(lr) {
+  const el = $('nb-result');
+  if (lr.error) { el.innerHTML = ''; return; }
+  if (lr.mode === 'report' && lr.report_text) {
+    el.innerHTML = `<pre style="white-space:pre-wrap;max-height:420px;overflow:auto">${esc(lr.report_text)}</pre>`;
+  } else if (lr.mode === 'fit' && lr.result) {
+    const res = lr.result;
+    let h = `<div class="sub">${esc(res.note || (res.written ? 'artifact written' : ''))}</div>`;
+    if (res.written) {
+      h += `<pre style="white-space:pre-wrap;max-height:420px;overflow:auto">${esc(JSON.stringify(res.artifact.per_component_calibrated, null, 2))}</pre>`;
+    }
+    el.innerHTML = h;
+  } else {
+    el.innerHTML = '';
+  }
+}
+
+function toggleAdvanced() {
+  const p = $('advanced-panel');
+  p.style.display = p.style.display === 'none' ? '' : 'none';
+}
+
+async function runNarrativeBacktest(mode) {
+  if (mode === 'fit') {
+    const typed = prompt(
+      '"Run fit & gate" writes calibration.json-style artifacts that change ' +
+      'future narrative scores if the holdout gate passes. Type FIT to confirm:'
+    );
+    if (typed !== 'FIT') return;
+  }
+  const years = $('nb-years').value.trim();
+  const symbols = $('nb-symbols').value.trim();
+  let url = `/api/narrative-backtest?mode=${mode}`;
+  if (years) url += `&years=${encodeURIComponent(years)}`;
+  if (symbols) url += `&symbols=${encodeURIComponent(symbols)}`;
+  const r = await (await fetch(url, {method:'POST'})).json();
+  const badge = $('nb-status-badge');
+  if (!r.ok) { badge.style.color = 'var(--amber)'; badge.textContent = r.message; return; }
+  badge.style.color = 'var(--amber)';
+  badge.textContent = 'Running…';
+  const poll = setInterval(async () => {
+    const stillRunning = await checkNarrativeBacktestStatus();
+    if (!stillRunning) clearInterval(poll);
+  }, 5000);
 }
 
 async function addPos(ev) {
   ev.preventDefault();
   const body = { symbol:$('f-sym').value, entry_price:+$('f-price').value,
                  entry_date:$('f-date').value,
+                 qty:$('f-qty').value?+$('f-qty').value:null,
                  stop_loss:$('f-stop').value?+$('f-stop').value:null,
-                 target:$('f-target').value?+$('f-target').value:null };
-  await fetch('/api/positions', {method:'POST',
+                 target:$('f-target').value?+$('f-target').value:null,
+                 book:$('f-book').value || null };
+  const r = await fetch('/api/positions', {method:'POST',
     headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  ev.target.reset(); await refresh(false);
+  if (!r.ok) { alert((await r.json()).detail || 'Could not add position'); return; }
+  ev.target.reset(); await refresh(false); await loadPortfolio();
+}
+
+async function loadPortfolio() {
+  const el = $('portfolio');
+  if (!el) return;
+  let p;
+  try { p = await (await fetch('/api/portfolio')).json(); }
+  catch { el.innerHTML = '<div class="empty">Could not load portfolio.</div>'; return; }
+  if (!p.positions || !p.positions.length) {
+    el.innerHTML = '<div class="empty">No positions yet.</div>'; return;
+  }
+  let h = '<table><tr><th>Stock</th><th>Qty</th><th>Avg cost</th><th>Cost basis</th>' +
+    '<th>Market value</th><th>Unrealized P&L</th><th>XIRR</th><th>Dividends</th><th>Allocation</th></tr>';
+  for (const r of p.positions) {
+    h += `<tr>
+      <td><b>${r.symbol}</b></td>
+      <td>${r.qty??'—'}</td>
+      <td>₹${fmt(r.avg_cost)}</td>
+      <td>₹${fmt(r.cost_basis)}</td>
+      <td>₹${fmt(r.market_value)}</td>
+      <td class="${r.unrealized_pnl>0?'pos':r.unrealized_pnl<0?'neg':''}">${r.unrealized_pnl>=0?'+':''}₹${fmt(r.unrealized_pnl)} (${r.unrealized_pnl_pct>=0?'+':''}${fmt(r.unrealized_pnl_pct)}%)</td>
+      <td>${r.xirr_pct!=null?fmt(r.xirr_pct)+'%':'—'}</td>
+      <td>₹${fmt(r.dividend_income)}</td>
+      <td>${fmt(r.allocation_pct)}%</td>
+    </tr>`;
+  }
+  const t = p.totals;
+  h += `<tr><td><b>Total</b></td><td></td><td></td><td>₹${fmt(t.cost_basis)}</td>` +
+    `<td>₹${fmt(t.market_value)}</td>` +
+    `<td class="${t.unrealized_pnl>0?'pos':t.unrealized_pnl<0?'neg':''}">${t.unrealized_pnl>=0?'+':''}₹${fmt(t.unrealized_pnl)}</td>` +
+    `<td></td><td>₹${fmt(t.dividend_income)}</td><td></td></tr>`;
+  el.innerHTML = h + '</table>';
+}
+
+function buyThis(sym, entry, stop, target, qty) {
+  $('f-sym').value = sym;
+  $('f-price').value = entry ?? '';
+  $('f-date').value = new Date().toISOString().slice(0,10);
+  $('f-stop').value = stop ?? '';
+  $('f-target').value = target ?? '';
+  $('f-qty').value = qty ?? '';
+  $('f-sym').scrollIntoView({behavior:'smooth', block:'center'});
+}
+
+async function sellPos(sym) {
+  const price = prompt(`Exit price for ${sym}?`);
+  if (price === null || price === '') return;
+  const date = prompt(`Exit date for ${sym}? (YYYY-MM-DD)`, new Date().toISOString().slice(0,10));
+  if (date === null) return;
+  const r = await fetch(`/api/positions/${sym}/close`, {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({exit_price:+price, exit_date:date})});
+  if (!r.ok) { alert(`Could not close ${sym}`); return; }
+  await load();
 }
 
 async function delPos(sym) {

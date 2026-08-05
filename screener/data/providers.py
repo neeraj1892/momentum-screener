@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 # name -> (declared capabilities, factory or None if not yet implemented)
 PROVIDER_REGISTRY: dict[str, tuple[frozenset, object]] = {
     "yfinance": (
-        frozenset({"eod_prices", "fundamentals_basic", "fundamentals_detailed"}),
+        frozenset({"eod_prices", "fundamentals_basic", "fundamentals_detailed",
+                  "annual_financials", "sector_indices"}),
         lambda cfg, pcfg: YFinanceProvider(
             cache_dir=cfg.data.cache_dir,
             cache_ttl_hours=float(cfg.data.cache_ttl_hours),
@@ -31,10 +32,11 @@ PROVIDER_REGISTRY: dict[str, tuple[frozenset, object]] = {
         ),
     ),
     "nse": (
-        # Only delivery_data/fii_dii_flows are implemented (via nselib).
-        # eod_prices/market_breadth_official are NOT implemented — dropped
-        # from the declared set so it doesn't claim capabilities it lacks.
-        frozenset({"delivery_data", "fii_dii_flows"}),
+        # Only delivery_data/fii_dii_flows/earnings_calendar are
+        # implemented (via nselib). eod_prices/market_breadth_official are
+        # NOT implemented — dropped from the declared set so it doesn't
+        # claim capabilities it lacks.
+        frozenset({"delivery_data", "fii_dii_flows", "earnings_calendar"}),
         lambda cfg, pcfg: NSEProvider(
             cache_dir=cfg.data.cache_dir,
             cache_ttl_hours=float(cfg.data.cache_ttl_hours),

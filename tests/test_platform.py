@@ -124,15 +124,22 @@ def test_compute_symbol_corrects_eps_growth_when_flag_on():
     assert feats["earnings_growth"]["eps_growth"] == 1.75
 
 
-def test_compute_symbol_skips_quarterly_call_when_flag_off():
+def test_compute_symbol_skips_eps_correction_when_flag_off():
+    """`correct_eps_from_quarterly` gates the EPS-correction READING of
+    quarterly_financials only. Since plan 11 step 30, the same statement is
+    also fetched once (and reused, not double-fetched — see
+    `test_compute_symbol_corrects_eps_growth_when_flag_on`) by the
+    derived-fundamentals layer whenever `fundamentals_detailed` is a
+    capability, independent of this flag."""
     cfg = load_config(overrides={"fundamentals": {"correct_eps_from_quarterly": False}})
     stub = QuarterlyDetailStub()
     stack = ProviderStack(primary=stub, capabilities=stub.capabilities)
     engine = FeatureEngine(stack, cfg)
     ctx = FeatureContext(benchmark=stub.get_benchmark_ohlcv(0))
     feats = engine.compute_symbol("RELIANCE", stub.data["RELIANCE"], ctx)
-    assert stub.quarterly_calls == 0
+    assert stub.quarterly_calls == 1
     assert feats["fundamentals_raw"]["eps_growth"] == 0.02
+    assert feats["fundamentals_derived"]["revenue_margin_trend"] is not None
 
 
 class DeliveryStub(MarketDataProvider):
@@ -310,6 +317,38 @@ def test_strategies_declare_gating(pcfg):
 def test_strategy_disable_flag():
     cfg = load_config(overrides={"strategies": {"breakout": {"enabled": False}}})
     assert "breakout" not in build_strategies(cfg)
+
+
+def test_make_candidate_sets_status_so_platform_filter_admits_it(pcfg):
+    """Regression: platform.py only keeps candidates with status=='candidate'.
+    make_candidate() previously omitted that key, so every strategy that
+    builds its candidate via make_candidate (breakout, intraday,
+    mean_reversion, swing, trend_following) could never produce a pick."""
+    strategies = build_strategies(
+        load_config(
+            overrides={
+                "universe": {"refresh_constituents": False},
+                "strategies": {
+                    s: {"enabled": True}
+                    for s in ("swing", "breakout", "mean_reversion", "trend_following")
+                },
+            }
+        )
+    )
+    make_candidate_users = {"breakout", "intraday", "mean_reversion",
+                            "swing", "trend_following"}
+    assert make_candidate_users <= set(strategies)
+    features = {
+        "symbol": "RELIANCE",
+        "industry": "IT",
+        "snapshot": {"beta": 1.1, "atr_pct": 2.0, "volatility_ann": 25.0,
+                     "adtv_crore": 50.0},
+    }
+    for name in make_candidate_users:
+        cand = strategies[name].make_candidate(
+            features, total=75.0, components={"x": 75.0}, weights={"x": 1.0},
+            trade_plan={"stop_loss": 100.0}, why=["why"], risks=["risk"])
+        assert cand.get("status") == "candidate"
 
 
 # ------------------------------------------------------------- risk engine ---

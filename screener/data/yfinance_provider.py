@@ -35,13 +35,15 @@ _FUNDAMENTAL_FIELDS = {
     "marketCap": "market_cap",
     "sector": "sector",
     "industry": "industry",
+    "dividendYield": "dividend_yield",  # fraction, e.g. 0.012 (plan 11 step 27)
 }
 
 
 class YFinanceProvider(MarketDataProvider):
     name = "yfinance"
     capabilities = frozenset(
-        {"eod_prices", "fundamentals_basic", "fundamentals_detailed"}
+        {"eod_prices", "fundamentals_basic", "fundamentals_detailed",
+         "annual_financials", "sector_indices"}
     )
 
     def __init__(
@@ -69,6 +71,36 @@ class YFinanceProvider(MarketDataProvider):
     def _ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame:
         stem = self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{lookback_days}"
         cached = _read_cache(stem, self.cache_ttl)
+        if cached is not None:
+            return cached
+
+        import yfinance as yf
+
+        start = datetime.now() - timedelta(days=lookback_days)
+        raw = yf.download(
+            ticker,
+            start=start.strftime("%Y-%m-%d"),
+            progress=False,
+            auto_adjust=True,
+            multi_level_index=False,
+        )
+        if raw is None or raw.empty:
+            raise LookupError(f"No price data for {ticker}")
+        df = normalize_ohlcv(raw)
+        _write_cache(df, stem)
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return df
+
+    def get_index_ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame:
+        """Daily OHLCV for a raw Yahoo ticker (a sector index like
+        `^NSEBANK`) — no `.NS` suffix appended, unlike `get_ohlcv` (NSE
+        equities) or `get_benchmark_ohlcv` (fixed to `self.benchmark`).
+        Cached at 4x the price TTL under its own cache key (plan 11 step
+        32: sector indices are a NEW network call — a normal scan must
+        not refetch ~14 of them every time)."""
+        stem = self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{lookback_days}_idx"
+        cached = _read_cache(stem, self.cache_ttl * 4)
         if cached is not None:
             return cached
 
@@ -137,6 +169,178 @@ class YFinanceProvider(MarketDataProvider):
         if self.pause_s:
             time.sleep(self.pause_s)
         return out
+
+
+    def get_quarterly_balance_sheet(self, symbol: str) -> dict | None:
+        """Quarterly balance-sheet lines (equity, debt, cash, ...), same
+        {row_label: {date: value}} shape as `get_quarterly_financials` —
+        plan 11 step 30's derived-fundamentals layer (ROCE, net-debt
+        trend). Behind `fundamentals_detailed`, same as its sibling."""
+        cache_file = self.cache_dir / "fundamentals" / f"{_safe(symbol)}_qbs.json"
+        if _fresh(cache_file, self.cache_ttl * 4):
+            return json.loads(cache_file.read_text())
+
+        import yfinance as yf
+
+        try:
+            qbs = yf.Ticker(f"{symbol}.NS").quarterly_balance_sheet
+        except Exception:
+            qbs = None
+        if qbs is None or qbs.empty:
+            return None
+        out = {
+            str(row): {
+                str(col.date()): (None if pd.isna(val) else float(val))
+                for col, val in series.items()
+            }
+            for row, series in qbs.iterrows()
+        }
+        cache_file.write_text(json.dumps(out))
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return out
+
+    def get_quarterly_cashflow(self, symbol: str) -> dict | None:
+        """Quarterly cash-flow-statement lines (operating cash flow, ...),
+        same shape as `get_quarterly_financials` — plan 11 step 30's
+        OCF/PAT (cash-quality-of-earnings) metric."""
+        cache_file = self.cache_dir / "fundamentals" / f"{_safe(symbol)}_qcf.json"
+        if _fresh(cache_file, self.cache_ttl * 4):
+            return json.loads(cache_file.read_text())
+
+        import yfinance as yf
+
+        try:
+            qcf = yf.Ticker(f"{symbol}.NS").quarterly_cashflow
+        except Exception:
+            qcf = None
+        if qcf is None or qcf.empty:
+            return None
+        out = {
+            str(row): {
+                str(col.date()): (None if pd.isna(val) else float(val))
+                for col, val in series.items()
+            }
+            for row, series in qcf.iterrows()
+        }
+        cache_file.write_text(json.dumps(out))
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return out
+
+    def get_cashflow(self, symbol: str) -> dict | None:
+        """ANNUAL cash-flow-statement lines — the third of the three
+        yfinance statements plan 11 step 30 wires up (quarterly_financials
+        was already wired). Same shape as `get_quarterly_financials`."""
+        cache_file = self.cache_dir / "fundamentals" / f"{_safe(symbol)}_cf.json"
+        if _fresh(cache_file, self.cache_ttl * 4):
+            return json.loads(cache_file.read_text())
+
+        import yfinance as yf
+
+        try:
+            cf = yf.Ticker(f"{symbol}.NS").cashflow
+        except Exception:
+            cf = None
+        if cf is None or cf.empty:
+            return None
+        out = {
+            str(row): {
+                str(col.date()): (None if pd.isna(val) else float(val))
+                for col, val in series.items()
+            }
+            for row, series in cf.iterrows()
+        }
+        cache_file.write_text(json.dumps(out))
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return out
+
+    def get_dividends(self, symbol: str) -> list[dict] | None:
+        """Per-share dividend history via `yf.Ticker().dividends` (plan 11
+        step 27). Cached like other fundamentals — dividend calendars move
+        slowly, so the 4x-TTL used for `get_fundamentals` applies here too."""
+        cache_file = self.cache_dir / "fundamentals" / f"{_safe(symbol)}_dividends.json"
+        if _fresh(cache_file, self.cache_ttl * 4):
+            return json.loads(cache_file.read_text())
+
+        import yfinance as yf
+
+        try:
+            div = yf.Ticker(f"{symbol}.NS").dividends
+        except Exception:
+            div = None
+        out = (
+            []
+            if div is None or div.empty
+            else [
+                {"date": str(idx.date()), "amount": float(val)}
+                for idx, val in div.items()
+            ]
+        )
+        cache_file.write_text(json.dumps(out))
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return out
+
+
+    # Candidate row labels per metric — yfinance's exact labels have shifted
+    # across versions/tickers, so match defensively (same best-effort spirit
+    # as `_FUNDAMENTAL_FIELDS` above) rather than assuming one fixed name.
+    _ANNUAL_ROW_CANDIDATES = {
+        "revenue": ["Total Revenue"],
+        "net_income": ["Net Income Common Stockholders", "Net Income"],
+        "total_equity": ["Stockholders Equity", "Common Stock Equity"],
+        "total_debt": ["Total Debt"],
+    }
+
+    def get_annual_financials(self, symbol: str) -> dict | None:
+        """~4 years of annual revenue/net-income (via `.financials`) and
+        equity/debt (via `.balance_sheet`) — plan 11 step 28's
+        `compounders` quality-durability screen. Returns
+        {"years": [...descending...], "revenue": {date: value}, ...} or
+        None if neither statement yielded anything usable."""
+        cache_file = self.cache_dir / "fundamentals" / f"{_safe(symbol)}_annual.json"
+        if _fresh(cache_file, self.cache_ttl * 4):
+            data = json.loads(cache_file.read_text())
+            return data or None
+
+        import yfinance as yf
+
+        try:
+            t = yf.Ticker(f"{symbol}.NS")
+            fin = t.financials
+            bs = t.balance_sheet
+        except Exception:
+            fin, bs = None, None
+
+        out: dict = {"revenue": {}, "net_income": {}, "total_equity": {}, "total_debt": {}}
+
+        def _extract(df, candidates: list[str], dest: dict) -> None:
+            if df is None or df.empty:
+                return
+            for cand in candidates:
+                matches = [r for r in df.index if str(r).strip().lower() == cand.lower()]
+                if not matches:
+                    continue
+                for col, val in df.loc[matches[0]].items():
+                    if pd.isna(val):
+                        continue
+                    dest[str(col.date())] = float(val)
+                return
+
+        _extract(fin, self._ANNUAL_ROW_CANDIDATES["revenue"], out["revenue"])
+        _extract(fin, self._ANNUAL_ROW_CANDIDATES["net_income"], out["net_income"])
+        _extract(bs, self._ANNUAL_ROW_CANDIDATES["total_equity"], out["total_equity"])
+        _extract(bs, self._ANNUAL_ROW_CANDIDATES["total_debt"], out["total_debt"])
+        out["years"] = sorted(
+            set(out["revenue"]) | set(out["net_income"]), reverse=True
+        )[:4]
+
+        cache_file.write_text(json.dumps(out if out["years"] else {}))
+        if self.pause_s:
+            time.sleep(self.pause_s)
+        return out if out["years"] else None
 
 
 def _safe(name: str) -> str:

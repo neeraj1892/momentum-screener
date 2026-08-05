@@ -20,12 +20,23 @@ def build_trade_plan(df: pd.DataFrame, snapshot: dict, cfg) -> dict:
     atr_val = snapshot["atr"]
     t = cfg.targets
 
-    # --- Stop loss: structural support vs ATR multiple -------------------
-    base_low = float(df["close"].tail(int(cfg.patterns.base_lookback)).min())
+    # --- Stop loss: structural support (zigzag pivot low) vs ATR multiple,
+    # floored by a configurable minimum room-to-breathe (plan 11 step 21:
+    # was a flat tail(30) close-min and a hardcoded 3% floor). Falls back to
+    # the old close-min if too little history has formed a pivot yet.
+    from ..narrative.zigzag import last_swing_low
+
+    zigzag_pct = float(cfg.narrative.zigzag_pct) if cfg.get("narrative") else 5.0
+    pivot_low = last_swing_low(df, zigzag_pct)
+    base_low = (
+        pivot_low
+        if pivot_low is not None
+        else float(df["close"].tail(int(cfg.patterns.base_lookback)).min())
+    )
     atr_stop = close - float(t.stop_atr_multiple) * atr_val
     stop = max(atr_stop, base_low * 0.99)     # never below support shelf
-    stop = min(stop, close * 0.97)            # at least 3% room to breathe
-    risk_pct = (close - stop) / close * 100
+    min_stop_floor_pct = float(cfg.risk.min_stop_floor_pct) if cfg.get("risk") else 3.0
+    stop = min(stop, close * (1 - min_stop_floor_pct / 100))
 
     # --- Expected upside: resistance distance vs ATR projection ----------
     high_52w = snapshot["high_52w"]
@@ -44,13 +55,34 @@ def build_trade_plan(df: pd.DataFrame, snapshot: dict, cfg) -> dict:
     buy_high = close + 0.25 * atr_val
     breakout_level = float(df["high"].tail(20).max())
 
+    # --- Real buy-stop entry trigger (plan 11 step 21): if price hasn't
+    # cleared the breakout level yet, the actual entry is a pending buy-stop
+    # AT that level (R:R is computed off the trigger price, not today's
+    # close) with a cancel-by date, the same pattern daytrade/engine.py
+    # already uses for its next-day brackets.
+    already_triggered = close >= breakout_level
+    entry_trigger = close if already_triggered else breakout_level
+    trigger_valid_days = int(t.trigger_valid_days) if t.get("trigger_valid_days") else 5
+    as_of = df.index[-1]
+    trigger_valid_until = str((as_of + pd.tseries.offsets.BDay(trigger_valid_days)).date())
+    entry_type = (
+        "immediate — already trading above the breakout level"
+        if already_triggered
+        else f"buy-stop: enter only on a confirmed close above Rs {breakout_level:.2f}"
+    )
+
     from .plan import assemble_plan
     return assemble_plan(
         df, current_price=close, stop=stop, raw_upside=raw_upside,
         band_min=float(t.min_upside_pct), band_max=float(t.max_upside_pct),
         hold_min=int(t.holding_days_min), hold_max=int(t.holding_days_max),
         buy_zone=(buy_low, buy_high),
-        extra={"breakout_confirmation": round(breakout_level, 2)})
+        entry=entry_trigger, entry_type=entry_type,
+        extra={
+            "breakout_confirmation": round(breakout_level, 2),
+            "already_triggered": already_triggered,
+            "trigger_valid_until": trigger_valid_until,
+        })
 
 
 def confidence_score(score: dict, snapshot: dict, plan: dict) -> float:

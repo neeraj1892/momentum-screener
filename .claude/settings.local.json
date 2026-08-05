@@ -153,7 +153,19 @@
       "Bash(kill 92065 92115)",
       "Bash(kill 26156 26308)",
       "Bash(xargs kill)",
-      "Bash(grep -E 'pycache|\\\\.pyc|\\\\.lock|\\\\.log$')"
+      "Bash(grep -E 'pycache|\\\\.pyc|\\\\.lock|\\\\.log$')",
+      "mcp__codebase-memory-mcp__index_status",
+      "Bash(xargs wc -l)",
+      "Bash(awk -F, '{print $2}' data/nifty500_snapshot.csv)",
+      "Bash(python -c \"import json;d=json.load\\(open\\('.state/ui_state.json'\\)\\);print\\(json.dumps\\({k:d[k] for k in d if k in \\('regime','detected_regime'\\)},indent=1\\)[:800]\\)\")",
+      "Bash(grep -n \"toggleChart\\('\\\\${id}'\" screener/web/static/index.html)",
+      "Bash(grep -n 'if qr:\\\\s*$\\\\|result\\\\[\"quarterly_results\"\\\\]' screener/recoanalyzer/engine.py)",
+      "Bash(echo \"=== EXIT: $? ===\")",
+      "Bash(echo \"=== REAL EXIT: $? ===\")",
+      "Read(//Users/nj/Downloads/**)"
     ]
-  }
+  },
+  "disabledMcpjsonServers": [
+    "github"
+  ]
 }

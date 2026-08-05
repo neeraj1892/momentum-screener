@@ -1,7 +1,15 @@
 from screener.config import load_config
 from screener.narrative.stage_health import stage_health
+from screener.narrative.waves import Pivot, WaveLeg
+import pandas as pd
 
 CFG = load_config()
+
+
+def _corrective_leg(pct_move):
+    p0 = Pivot(pd.Timestamp("2024-01-01"), 100.0, "high")
+    p1 = Pivot(pd.Timestamp("2024-01-05"), 100.0 * (1 + pct_move / 100), "low")
+    return WaveLeg(p0, p1, "down" if pct_move < 0 else "up", "corrective", pct_move, None)
 
 _CLEAN_STAGE2 = {
     "sma150_slope_pct": 3.0,
@@ -43,6 +51,7 @@ def test_all_metrics_in_range():
         "accumulation_score",
         "distribution_risk",
         "breakout_readiness",
+        "pullback_quality",
     }
     for v in h.values():
         assert 0 <= v <= 100
@@ -66,3 +75,14 @@ def test_missing_fields_degrade_to_neutral():
     h = stage_health(None, {}, None, {}, CFG)
     assert h["stage_health"] == 50.0
     assert h["trend_quality"] == 50.0
+
+
+def test_pullback_quality_neutral_when_leg_not_corrective():
+    h = stage_health(1, _CLEAN_STAGE2, None, _HIST, CFG)
+    assert h["pullback_quality"] == 50.0
+
+
+def test_pullback_quality_scores_shallow_pullback_higher_than_deep():
+    shallow = stage_health(2, _CLEAN_STAGE2, _corrective_leg(-5.0), _HIST, CFG)
+    deep = stage_health(2, _CLEAN_STAGE2, _corrective_leg(-25.0), _HIST, CFG)
+    assert shallow["pullback_quality"] > deep["pullback_quality"]

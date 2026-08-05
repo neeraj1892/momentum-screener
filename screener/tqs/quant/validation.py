@@ -6,27 +6,68 @@ no knowledge of persistence or presentation.
 """
 from __future__ import annotations
 
+import random
+
 from .calibration import lookup
 from .correlation import spearman
 
 
-def walk_forward_split(rows: list[dict], embargo_days: int = 60) -> tuple:
-    """rows sorted-able by 'date' (YYYY-MM-DD). The most recent
-    `embargo_days` calendar days form the holdout; the rest train."""
+def walk_forward_split(
+    rows: list[dict], embargo_days: int = 60, holdout_frac: float = 0.3
+) -> tuple:
+    """rows sorted-able by 'date' (YYYY-MM-DD).
+
+    Regression: `embargo_days` used to BE the holdout width (the most
+    recent N calendar days became holdout) with no purge gap at all — a
+    train row picked right at the boundary can have its outcome resolve
+    (per-row `resolved_on`, set by recalibrate.build_dataset) inside the
+    holdout window, leaking test information into training. Reuses
+    narrative/backtest.py's purge_and_split: holdout = trailing
+    `holdout_frac` of DATES; `embargo_days` is now purely the purge gap —
+    any train row whose outcome resolves within `embargo_days` of the
+    holdout start is dropped, not trained on."""
     if not rows:
         return [], []
-    dated = sorted(rows, key=lambda r: r["date"])
-    import datetime as dt
-    last = dt.date.fromisoformat(dated[-1]["date"][:10])
-    cut = (last - dt.timedelta(days=embargo_days)).isoformat()
-    train = [r for r in dated if r["date"][:10] <= cut]
-    holdout = [r for r in dated if r["date"][:10] > cut]
+    from ...narrative.backtest import purge_and_split
+
+    train, holdout, _meta = purge_and_split(
+        rows,
+        resolved_date_of=lambda r: r.get("resolved_on"),
+        embargo_days=embargo_days,
+        holdout_frac=holdout_frac,
+    )
     return train, holdout
 
 
 def oos_ic(scores: list[float], outcomes: list[bool]) -> float:
     rho = spearman(scores, [1.0 if o else 0.0 for o in outcomes])
     return round(rho, 4) if rho == rho else 0.0
+
+
+def bootstrap_ic_ci(
+    scores: list[float], outcomes: list[bool],
+    n_trials: int = 1000, seed: int = 42, ci: float = 0.90,
+) -> dict:
+    """Bootstrap CI on the holdout IC (resamples (score, outcome) pairs
+    with replacement, recomputing IC each time). The holdout gate compares
+    this CI's LOWER bound against the incumbent — a bare point estimate
+    can beat the incumbent by chance alone on a small holdout."""
+    n = len(scores)
+    if n < 10:
+        return {"low": None, "high": None, "point": None, "n_trials": n_trials}
+    point = oos_ic(scores, outcomes)
+    rng = random.Random(seed)
+    idx = range(n)
+    boot_ics = []
+    for _ in range(n_trials):
+        sample = [rng.choice(idx) for _ in range(n)]
+        boot_ics.append(oos_ic([scores[i] for i in sample], [outcomes[i] for i in sample]))
+    boot_ics.sort()
+    alpha = (1 - ci) / 2
+    low = boot_ics[max(0, int(alpha * n_trials))]
+    high = boot_ics[min(n_trials - 1, int((1 - alpha) * n_trials))]
+    return {"low": round(low, 4), "high": round(high, 4), "point": point,
+            "n_trials": n_trials}
 
 
 def calibration_curve(scores: list[float], outcomes: list[bool],

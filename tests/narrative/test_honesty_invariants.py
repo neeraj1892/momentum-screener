@@ -10,6 +10,7 @@ import pytest
 from screener.config import load_config
 from screener.indicators.engine import compute_snapshot
 from screener.narrative import analyze_narrative
+from screener.narrative.validate import validate_narrative
 from tests.conftest import make_bull_benchmark, make_downtrend, make_uptrend
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -33,8 +34,19 @@ def test_no_exposed_score_hits_the_extremes(n):
         n.narrative_score,
         n.structural_quality,
         n.wave_confidence * 100,
+        n.risk_score,
     ):
         assert 5 <= score <= 95
+
+
+@pytest.mark.parametrize("n", RESULTS)
+def test_no_trend_horizon_is_bare_unknown(n):
+    assert "Unknown" not in (n.trend_long, n.trend_intermediate, n.trend_short)
+
+
+@pytest.mark.parametrize("n", RESULTS)
+def test_validator_reports_zero_violations(n):
+    assert validate_narrative(n) == []
 
 
 @pytest.mark.parametrize("n", RESULTS)
@@ -59,14 +71,17 @@ def test_action_is_always_labelled_uncalibrated(n):
 def test_cli_and_dashboard_render_the_qualifier():
     """Both surfaces emit the same 'heuristic · not backtested' tag, driven by
     action_calibrated — the verb can never render naked."""
-    cli = (ROOT / "screener/cli.py").read_text()
-    html = (ROOT / "screener/web/static/index.html").read_text()
+    cli = (ROOT / "screener/cli.py").read_text(encoding="utf-8")
+    html = (ROOT / "screener/web/static/index.html").read_text(encoding="utf-8")
     assert "heuristic · not backtested" in cli
     assert "heuristic · not backtested" in html
     # the dashboard renders all three trend chips unconditionally, so a
     # long-up / short-down divergence is always visible, never collapsed
     assert "_chip('Long-term'" in html
     assert "_chip('Short-term'" in html
+    # the wave-leg classifier never claims to be a validated Elliott count
+    assert "Wave leg (heuristic)" in html
+    assert "<b>Elliott" not in html
 
 
 def test_divergence_stays_visible_and_coherent():

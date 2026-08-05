@@ -34,8 +34,27 @@ class PositionIn(BaseModel):
     symbol: str
     entry_price: float
     entry_date: str
+    qty: float | None = None
     stop_loss: float | None = None
     target: float | None = None
+    initial_stop: float | None = None
+    strategy: str | None = None
+    book: str | None = None  # "core" | "trading" (default); plan 11 step 25
+
+
+class ClosePositionIn(BaseModel):
+    exit_price: float
+    exit_date: str
+
+
+class WatchIn(BaseModel):
+    symbol: str
+    trigger: float
+    trigger_type: str = "cross_above"
+    stop: float | None = None
+    target: float | None = None
+    volume_multiple: float | None = None
+    invalidate_by: str | None = None
 
 
 class RecoIn(BaseModel):
@@ -86,8 +105,16 @@ class StateOut(BaseModel):
     narrative_index: dict = {}
     last_monitor: str | None
     last_scan: str | None
+    last_scan_error: str | None = None
+    scan_progress: dict | None = None
     scan_running: bool
     positions_raw: list[dict]
+    closed_positions: list[dict] = []
+    watchlist_results: list[dict] = []
+    watchlist_raw: list[dict] = []
+    trade_today: dict | None = None
+    held_pullback_opportunities: list[dict] = []
+    sector_table: list[dict] = []
 
 
 class RecoStateOut(BaseModel):
@@ -118,11 +145,14 @@ class ScanHistoryItem(BaseModel):
 
 def _label_to_regime(raw: str) -> dict:
     """Turn a raw dropdown label into the small dict shape `_regime_key`
-    expects. Mirrors pipeline.py's regime_override label/mode derivation so
-    a status/reuse lookup for a given label matches how a scan run with
-    that override was actually stored."""
-    label = (raw or "").strip().lower()
-    mode = "momentum" if label in ("strong bull", "bull") else "value"
+    expects. Mirrors pipeline.py's regime_override label/mode derivation
+    (regime.py's _TREND_TO_LEGACY) so a status/reuse lookup for a given
+    label matches how a scan run with that override was actually stored."""
+    from ..regime import _TREND_TO_LEGACY
+
+    raw = (raw or "").strip()
+    label = _TREND_TO_LEGACY.get(raw.title(), raw.lower())
+    mode = "momentum" if label != "bear" else "value"
     return {"label": label, "mode": mode}
 
 
@@ -150,7 +180,9 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             )
 
     state = StateStore(
-        state_dir=cfg.ui.get("state_dir"), positions_file=str(cfg.ui.positions_file)
+        state_dir=cfg.ui.get("state_dir"),
+        positions_file=str(cfg.ui.positions_file),
+        watchlist_file=str(cfg.watchlist.file) if cfg.get("watchlist") else "watchlist.yaml",
     )
     pick_history_path = state.dir / "pick_history.json"
     # Same store `run_scan` writes to (default path resolves to the same
@@ -159,12 +191,36 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     registry = JsonScanRegistry(path=state.dir / "scan_registry.json")
     scan_lock = threading.Lock()
     scan_running = threading.Event()
+    nb_lock = threading.Lock()
+    nb_running = threading.Event()
 
     app = FastAPI(title="Momentum Screener")
     app.state.store = state
     app.state.cfg = cfg
 
+    def run_watchlist_cycle(ttl_hours: float, do_notify: bool = True) -> list[dict]:
+        """Evaluate watchlist.yaml on the same cadence as positions —
+        TRIGGERED / APPROACHING / INVALIDATED / EXPIRED (plan 11 step 19).
+        A crashed watch fetch must never kill the monitor cycle it rides on."""
+        watches = state.read_watchlist_raw()
+        if not watches:
+            state.set_watchlist_results([])
+            return []
+        from ..watchlist import evaluate_watchlist
+
+        provider = provider_factory(ttl_hours)
+        results = evaluate_watchlist(watches, provider, cfg)
+        alerts = state.set_watchlist_results(results)
+        if do_notify and bool(cfg.ui.notifications):
+            for a in alerts:
+                notify(f"{a['symbol']}: {a['verdict']}", a["message"])
+        return results
+
     def run_monitor_cycle(ttl_hours: float, do_notify: bool = True) -> list[dict]:
+        try:
+            run_watchlist_cycle(ttl_hours, do_notify=do_notify)
+        except Exception:
+            log.warning("watchlist cycle failed", exc_info=True)
         if not state.positions_file.exists() or not state.read_positions_raw():
             state.set_monitor_results([])
             return []
@@ -189,9 +245,13 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         from ..pipeline import run_scan
 
         scan_running.set()
+        state.set_scan_error(None)
         try:
             provider = provider_factory(float(cfg.data.cache_ttl_hours))
-            result = run_scan(provider, cfg, regime_override=regime_override)
+            result = run_scan(
+                provider, cfg, regime_override=regime_override,
+                progress_callback=state.set_scan_progress,
+            )
             picks = []
             for c in result.candidates:
                 picks.append({k: v for k, v in c.items() if k != "snapshot"})
@@ -200,6 +260,8 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 regime=result.regime,
                 detected_regime=result.detected_regime,
                 overridden=result.regime_overridden,
+                trade_today=result.trade_today,
+                sector_table=result.sector_table,
             )
             state.set_stage_buckets(result.stage_buckets)
             state.set_narrative(result.narrative_index)
@@ -214,10 +276,71 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 notify(f"Scan complete ({mode} mode)", f"Top picks: {syms}")
         except Exception as exc:
             log.exception("Background scan failed")
+            state.set_scan_error(str(exc)[:300])
             if bool(cfg.ui.notifications):
                 notify("Scan failed", str(exc)[:150])
         finally:
             scan_running.clear()
+
+    def run_narrative_backtest_background(
+        mode: str, years: float | None, symbols: list[str] | None
+    ) -> None:
+        """Plan 10 — a deliberate, human-triggered research run (never
+        auto-refit on a scan), just started from the dashboard instead of a
+        terminal. `mode='report'` is read-only; `mode='fit'` may write
+        narrative_backtest.json only if a holdout gate actually passes."""
+        from ..data.universe import load_constituents
+        from ..narrative.backtest import build_dataset, edge_report, render_report, run_fit_and_gate
+
+        nb_running.set()
+        try:
+            yrs = years if years is not None else float(cfg.narrative_backtest.years)
+            lookback = int(yrs * 365) + 400
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            uni = load_constituents(bool(cfg.universe.refresh_constituents))
+            if symbols:
+                uni = uni[uni["symbol"].isin(symbols)]
+            histories = {}
+            for row in uni.itertuples(index=False):
+                try:
+                    histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+                except Exception:
+                    continue
+            benchmark = provider.get_benchmark_ohlcv(lookback)
+
+            if mode == "report":
+                rows = build_dataset(histories, benchmark, cfg)
+                report = edge_report(rows, cfg)
+                state.set_narrative_backtest(
+                    mode=mode,
+                    years=yrs,
+                    n_symbols=len(histories),
+                    n_rows=len(rows),
+                    report=report,
+                    report_text=render_report(report),
+                    error=None,
+                )
+            else:
+                # Fit/gate consume the non-overlapping gating dataset
+                # (sample_every_days), never the dense exploratory one.
+                rows = build_dataset(
+                    histories, benchmark, cfg,
+                    cadence_days=int(cfg.narrative_backtest.sample_every_days),
+                )
+                result = run_fit_and_gate(rows, cfg)
+                state.set_narrative_backtest(
+                    mode=mode,
+                    years=yrs,
+                    n_symbols=len(histories),
+                    n_rows=len(rows),
+                    result=result,
+                    error=None,
+                )
+        except Exception as exc:
+            log.exception("Narrative backtest failed")
+            state.set_narrative_backtest(mode=mode, error=str(exc)[:300])
+        finally:
+            nb_running.clear()
 
     # ------------------------------------------------------------------ API
 
@@ -225,11 +348,17 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     def index():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/plain.js")
+    def plain_js():
+        return FileResponse(STATIC / "plain.js", media_type="application/javascript")
+
     @app.get("/api/state", response_model=StateOut)
     def api_state():
         snap = state.snapshot()
         snap["scan_running"] = scan_running.is_set()
         snap["positions_raw"] = state.read_positions_raw()
+        snap["watchlist_raw"] = state.read_watchlist_raw()
+        snap["held_pullback_opportunities"] = state.held_pullback_opportunities()
         return snap
 
     @app.post("/api/refresh")
@@ -289,6 +418,24 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             ),
         }
 
+    @app.post("/api/narrative-backtest")
+    def api_narrative_backtest(mode: str = "report", years: float | None = None, symbols: str = ""):
+        if mode not in ("report", "fit"):
+            return {"ok": False, "message": "mode must be 'report' or 'fit'"}
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+        with nb_lock:
+            if nb_running.is_set():
+                return {"ok": False, "message": "a narrative backtest is already running"}
+            nb_running.set()
+        threading.Thread(
+            target=run_narrative_backtest_background, args=(mode, years, sym_list), daemon=True
+        ).start()
+        return {"ok": True, "message": f"narrative backtest ({mode}) started"}
+
+    @app.get("/api/narrative-backtest/status")
+    def api_narrative_backtest_status():
+        return {"running": nb_running.is_set(), "last_result": state.snapshot().get("narrative_backtest")}
+
     @app.post("/api/scan/reuse", response_model=ScanReuseOut)
     def api_scan_reuse(regime: str = ""):
         regime = (regime or "").strip()
@@ -313,6 +460,8 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             regime=found.get("regime"),
             detected_regime=found.get("detected_regime") or found.get("regime"),
             overridden=bool(found.get("regime_overridden", False)),
+            trade_today=found.get("trade_today"),
+            sector_table=found.get("sector_table"),
         )
         return {"ok": True, "reused_from": found["timestamp"]}
 
@@ -359,13 +508,65 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.post("/api/positions")
     def api_add_position(pos: PositionIn):
-        state.add_position(pos.model_dump())
+        try:
+            state.add_position(pos.model_dump())
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
         return {"ok": True}
 
     @app.delete("/api/positions/{symbol}")
     def api_remove_position(symbol: str):
         if not state.remove_position(symbol):
             raise HTTPException(404, f"no position {symbol.upper()}")
+        return {"ok": True}
+
+    @app.post("/api/positions/{symbol}/close")
+    def api_close_position(symbol: str, body: ClosePositionIn):
+        """"I sold this" — moves the position to the closed_positions
+        ledger with realized P&L. Distinct from DELETE (✕, "remove as a
+        mistake" — no ledger entry)."""
+        record = state.close_position(symbol, body.exit_price, body.exit_date)
+        if record is None:
+            raise HTTPException(404, f"no position {symbol.upper()}")
+        return {"ok": True, "record": record}
+
+    @app.get("/api/portfolio")
+    def api_portfolio():
+        """Cost basis / market value / unrealized P&L / XIRR / dividend
+        income / allocation % per position and in aggregate (plan 11
+        step 27)."""
+        from ..core.portfolio import portfolio_summary
+
+        positions = state.read_positions_raw()
+        if not positions:
+            return {"positions": [], "totals": {"cost_basis": 0.0, "market_value": 0.0,
+                                                 "unrealized_pnl": 0.0, "dividend_income": 0.0}}
+        provider = provider_factory(float(cfg.data.cache_ttl_hours))
+        prices: dict = {}
+        dividends: dict = {}
+        for p in positions:
+            sym = p["symbol"]
+            try:
+                df = provider.get_ohlcv(sym, int(cfg.data.lookback_days))
+                prices[sym] = float(df["close"].iloc[-1])
+            except Exception:
+                continue
+            try:
+                dividends[sym] = provider.get_dividends(sym) or []
+            except Exception:
+                dividends[sym] = []
+        return portfolio_summary(positions, prices, dividends, cfg)
+
+    @app.post("/api/watchlist")
+    def api_add_watch(watch: WatchIn):
+        """"Watch this" — from a pick or stage-analysis row (plan 11 step 19)."""
+        record = state.add_watch(watch.model_dump())
+        return {"ok": True, "watch": record}
+
+    @app.delete("/api/watchlist/{watch_id}")
+    def api_remove_watch(watch_id: str):
+        if not state.remove_watch(watch_id):
+            raise HTTPException(404, f"no watch {watch_id}")
         return {"ok": True}
 
     from ..paths import resolve as _resolve

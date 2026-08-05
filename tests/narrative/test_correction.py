@@ -34,3 +34,15 @@ def test_deep_down_volume_stage4_is_trend_failure():
     hist = {"longest_impulse_pct": 30.0}
     res = classify_correction(leg, 4, snap, hist, CFG)
     assert res["classification"] == "Potential Trend Failure"
+
+
+def test_deep_pullback_on_still_rising_unbroken_ma_is_trend_weakening():
+    """Plan 09 step 5: deep-ish but the MA is still rising and unbroken —
+    trend intact but degrading, distinct from Healthy Pullback (shallow)
+    and Potential Trend Failure (broken MA / stage 3-4)."""
+    leg = _leg("corrective", "down", -20.0)
+    snap = {"sma150_slope_pct": 2.0, "close": 90.0, "sma150": 85.0, "rel_volume": 0.9}
+    hist = {"longest_impulse_pct": 30.0}
+    res = classify_correction(leg, 2, snap, hist, CFG)
+    assert res["classification"] == "Trend Weakening"
+    assert res["why"]

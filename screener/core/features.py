@@ -31,13 +31,14 @@ import pandas as pd
 from ..config import Config
 from ..data.providers import ProviderStack
 from ..filters.trend import ema_alignment
+from ..fundamentals.derived import compute_derived_fundamentals
 from ..fundamentals.engine import (
     corrected_eps_growth,
     fundamental_score,
     quarterly_earnings_summary,
 )
 from ..indicators.engine import compute_snapshot
-from ..regime import compute_breadth, compute_sector_rs
+from ..regime import compute_breadth, compute_sector_rs_enriched
 from ..stage import classify_stage
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ FEATURE_REQUIREMENTS: dict[str, frozenset] = {
     "earnings_growth": frozenset({"fundamentals_basic"}),
     "institutional_ownership": frozenset({"fundamentals_basic"}),
     "delivery_pct": frozenset({"delivery_data"}),
+    "annual_financials": frozenset({"annual_financials"}),
     "fii_dii_flows": frozenset({"fii_dii_flows"}),
     "intraday": frozenset({"intraday_prices"}),
     "order_book": frozenset({"order_book"}),
@@ -112,9 +114,19 @@ class FeatureEngine:
         )
         min_universe = int(self.cfg.regime.get("breadth_min_universe", 100))
         breadth = compute_breadth(histories) if len(histories) >= min_universe else None
+        # Sector intelligence (plan 11 step 32): richer, index-based sector
+        # numbers where the provider supports 'sector_indices', falling
+        # back to the old constituent-derived compute_sector_rs otherwise
+        # — same contract either way (flat {industry: pp vs Nifty} dict).
+        index_fetch_fn = (
+            self.stack.primary.get_index_ohlcv
+            if "sector_indices" in self.stack.capabilities
+            else None
+        )
         sector_rs = (
-            compute_sector_rs(
-                histories, industries, benchmark, int(self.cfg.sector.rs_period)
+            compute_sector_rs_enriched(
+                histories, industries, benchmark, int(self.cfg.sector.rs_period),
+                index_fetch_fn,
             )
             if histories
             else {}
@@ -124,6 +136,12 @@ class FeatureEngine:
         if "fii_dii_flows" in self.available:
             provider = self.stack.provider_for("fii_dii_flows")
             fii_dii = provider.get_fii_dii_flows() if provider else None
+        # Plan 11 step 34: FII/DII flows were fetched into FeatureContext
+        # but read by nothing — apply_fii_dii_tilt is the first real
+        # consumer (a mild regime-confidence tilt on strong net selling).
+        from ..regime import apply_fii_dii_tilt
+
+        regime = apply_fii_dii_tilt(regime, fii_dii, self.cfg)
         return FeatureContext(
             benchmark=benchmark,
             breadth_pct=breadth,
@@ -189,6 +207,7 @@ class FeatureEngine:
             )
         else:
             features["narrative"] = None
+        qf_raw = None  # quarterly_financials, fetched at most once below
         if "fundamental_quality" in self.available:
             fund = self.stack.primary.get_fundamentals(symbol)
             if (
@@ -198,9 +217,8 @@ class FeatureEngine:
                 # yfinance's .info earningsGrowth has been observed to
                 # diverge sharply from the same filing's own quarterly EPS
                 # trend for at least one NSE bank stock — prefer that trend.
-                qr = quarterly_earnings_summary(
-                    self.stack.primary.get_quarterly_financials(symbol)
-                )
+                qf_raw = self.stack.primary.get_quarterly_financials(symbol)
+                qr = quarterly_earnings_summary(qf_raw)
                 fund = corrected_eps_growth(fund, qr)
             q_score, q_pos, q_neg = fundamental_score(fund, industry, self.cfg)
             features["fundamentals_raw"] = fund
@@ -220,9 +238,28 @@ class FeatureEngine:
             features["institutional_ownership"] = fund.get("institutional_holding")
         else:
             features["fundamentals_raw"] = {}
+        if "fundamentals_detailed" in self.stack.capabilities:
+            # Derived-fundamentals layer (plan 11 step 30): 8Q revenue/margin
+            # trend, OCF/PAT, ROCE, net-debt trend, interest coverage — plus
+            # fundamental_coverage_pct so a neutral-50 elsewhere reads as
+            # "unknown" rather than "average". Opt-in per symbol via the
+            # same capability gate as the quarterly-EPS correction above;
+            # each statement is its own cached (48h+) network call.
+            features["fundamentals_derived"] = compute_derived_fundamentals(
+                self.stack.primary, symbol, qf=qf_raw
+            )
+        else:
+            features["fundamentals_derived"] = None
         if "delivery_pct" in self.available:
             provider = self.stack.provider_for("delivery_data")
             features["delivery_pct"] = (
                 provider.get_delivery_data(symbol) if provider else None
             )
+        if "annual_financials" in self.available:
+            provider = self.stack.provider_for("annual_financials")
+            features["annual_financials"] = (
+                provider.get_annual_financials(symbol) if provider else None
+            )
+        else:
+            features["annual_financials"] = None
         return features

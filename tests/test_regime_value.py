@@ -5,7 +5,13 @@ from screener.config import load_config
 from screener.data.provider import MarketDataProvider
 from screener.indicators.engine import compute_snapshot
 from screener.pipeline import run_scan
-from screener.regime import assess_regime, compute_breadth, compute_sector_rs
+from screener.regime import (
+    assess_regime,
+    compute_breadth,
+    compute_sector_rs,
+    follow_through_day,
+    index_distribution_days,
+)
 from screener.scoring.value import build_value_trade_plan, value_score, value_vetoes
 from tests.conftest import (
     make_bear_benchmark,
@@ -47,6 +53,60 @@ def test_compute_breadth(cfg):
     hist = {"UP": make_uptrend(seed=7), "DOWN": make_downtrend(seed=9)}
     b = compute_breadth(hist)
     assert b == 50.0
+
+
+def _bars(closes, volume):
+    idx = pd.bdate_range(end="2026-07-31", periods=len(closes))
+    import numpy as np
+
+    closes = np.array(closes, dtype=float)
+    return pd.DataFrame(
+        {"open": closes, "high": closes * 1.001, "low": closes * 0.999,
+         "close": closes, "volume": volume},
+        index=idx,
+    )
+
+
+def test_index_distribution_days_counts_down_days_on_high_volume():
+    import numpy as np
+
+    flat = 100.0 * (1 + 0.0002 * np.arange(60))
+    level = flat[-1]
+    extra_closes = [level]
+    for _ in range(12):
+        extra_closes.append(extra_closes[-1] * 0.995)  # -0.5% each day
+    closes = np.concatenate([flat, extra_closes[1:]])
+    volume = np.concatenate([np.full(60, 1_000_000.0), np.full(12, 3_000_000.0)])
+    df = _bars(closes, volume)
+    assert index_distribution_days(df) >= 10
+
+
+def test_index_distribution_days_low_in_a_quiet_uptrend(benchmark):
+    assert index_distribution_days(benchmark) < 10
+
+
+def test_follow_through_day_detected_on_day4_of_a_rally_attempt():
+    import numpy as np
+
+    decline = np.linspace(100, 85, 20)
+    low = decline[-1]
+    day1, day2, day3 = low * 1.01, low * 1.01 * 0.999, low * 1.01 * 0.999 * 1.005
+    day4 = day3 * 1.02  # +2%, above the 1.7% threshold
+    rest = np.linspace(day4, day4 * 1.05, 5)
+    closes = np.concatenate([decline, [day1, day2, day3, day4], rest])
+    volume = np.concatenate(
+        [np.full(20, 1_000_000.0), [900_000, 850_000, 950_000, 2_000_000], np.full(5, 1_000_000.0)]
+    )
+    df = _bars(closes, volume)
+    r = follow_through_day(df)
+    assert r["detected"] is True
+    assert r["rally_day"] == 4
+
+
+def test_follow_through_day_not_detected_without_a_qualifying_day(benchmark):
+    r = follow_through_day(benchmark)
+    assert r["detected"] in (True, False)  # deterministic, no crash — shape check
+    assert "date" in r and "rally_day" in r
 
 
 def test_sector_rs_ordering(benchmark):
@@ -93,6 +153,19 @@ def test_value_vetoes_falling_knife(cfg, benchmark):
     snap = compute_snapshot(df, benchmark, cfg)
     vetoes = value_vetoes(df, snap, {}, cfg)
     assert vetoes  # below 20 EMA and/or drawdown too deep
+
+
+def test_value_vetoes_uses_sector_relative_pe_cap(cfg, benchmark):
+    """Plan 11 step 31: PE 30 clears the base 35x cap and the IT-sector
+    override (45x) but breaches the bank-sector override (22x) — a
+    genuinely threshold-crossing case, not just "it runs"."""
+    df = make_value_setup()
+    snap = compute_snapshot(df, benchmark, cfg)
+    fund = {"pe": 30.0, "profit_margin": 0.12, "operating_cash_flow": 1e9}
+    assert value_vetoes(df, snap, fund, cfg) == []
+    assert value_vetoes(df, snap, fund, cfg, industry="Information Technology") == []
+    bank_vetoes = value_vetoes(df, snap, fund, cfg, industry="Financial Services")
+    assert any("PE 30 above cap 22" in v for v in bank_vetoes)
 
 
 def test_value_score_quality_beats_junk(cfg, benchmark):

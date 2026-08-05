@@ -12,7 +12,8 @@ from screener.tqs.quant.engine import CalibratedEngine
 from screener.tqs.quant.normalization import (compress_reference,
                                               percentile_rank, zscore)
 from screener.tqs.quant.recalibrate import recalibrate
-from screener.tqs.quant.validation import lift, oos_ic, psi, walk_forward_split
+from screener.tqs.quant.validation import (bootstrap_ic_ci, lift, oos_ic, psi,
+                                            walk_forward_split)
 from screener.tqs.quant.weights import ic_shrinkage_weights
 from screener.tqs.registry import FeatureRegistry
 
@@ -41,7 +42,9 @@ def synth_dataset(n=400, predictive=True, start="2025-01-01"):
 def fitted(tmp_path):
     """A recalibrated tmp store from the predictive synthetic dataset."""
     log = EvidenceLog(tmp_path / "e.json")
-    rows, picks = synth_dataset()
+    # n=500, not 400: holdout is now sized by holdout_frac (0.3 default),
+    # not embargo_days -- train must still clear min_per_strategy=300 rows.
+    rows, picks = synth_dataset(500)
     for pid, ev in rows:
         log.record(pid, "momentum", ev, {"definition": "target1_before_stop"},
                    "testschema")
@@ -104,8 +107,11 @@ def test_calibration_table_monotone_and_lookup():
 
 def test_validation_primitives():
     rows = [{"date": f"2025-01-{d:02d}"} for d in range(1, 29)]
-    train, hold = walk_forward_split(rows, embargo_days=7)
-    assert len(train) + len(hold) == 28 and len(hold) == 7
+    # holdout is sized by holdout_frac now, not embargo_days (that's purely
+    # the purge gap) -- no per-row resolved_on here, so nothing is purged.
+    train, hold = walk_forward_split(rows, embargo_days=7, holdout_frac=0.3)
+    assert len(train) + len(hold) == 28
+    assert len(hold) == round(28 * 0.3)
     assert oos_ic([i / 12 for i in range(12)],
                   [i >= 6 for i in range(12)]) > 0
     lf = lift([0.9, 0.8, 0.1, 0.2], [True, True, False, False])
@@ -113,6 +119,22 @@ def test_validation_primitives():
     assert psi([1.0] * 50, [1.0] * 50) == 0.0
     assert psi(list(map(float, range(100))),
                list(map(float, range(50, 150)))) > 0.1
+
+
+def test_bootstrap_ic_ci_lower_bound_below_point_estimate():
+    """The gate compares the CI LOWER bound, not the point estimate — a
+    point estimate that beats the incumbent by chance on a small/noisy
+    holdout must not be enough on its own."""
+    import random
+
+    rng = random.Random(3)
+    scores = [rng.random() for _ in range(40)]
+    outcomes = [rng.random() > 0.5 for _ in range(40)]  # no real signal
+    ci = bootstrap_ic_ci(scores, outcomes, n_trials=300)
+    assert ci["low"] < ci["point"] < ci["high"]
+
+    too_few = bootstrap_ic_ci([0.1, 0.2], [True, False])
+    assert too_few["low"] is None
 
 
 # ------------------------------------------------------------ recalibration ---
@@ -132,6 +154,42 @@ def test_recalibrate_activates_and_is_deterministic(tmp_path, fitted):
                           bin_min=30, n0=300, embargo_days=60)
     assert report2["weight_set"] == report["weight_set"]
     assert report2["calibration_table"] == report["calibration_table"]
+
+
+def test_walk_forward_split_purges_train_rows_whose_outcome_leaks_into_holdout():
+    """Regression: embargo_days used to just size the holdout (last N
+    calendar days) with no purge gap at all -- a train row's outcome could
+    resolve (resolved_on) inside the holdout window, leaking test
+    information into training. 10 daily rows, holdout_frac=0.3 -> holdout
+    = last 3 dates (Jan 8-10), each row's outcome resolves 3 days later."""
+    rows = [
+        {"date": f"2025-01-{d:02d}", "resolved_on": f"2025-01-{d + 3:02d}"}
+        for d in range(1, 11)
+    ]
+    train, holdout = walk_forward_split(rows, embargo_days=3, holdout_frac=0.3)
+    assert {r["date"] for r in holdout} == {"2025-01-08", "2025-01-09", "2025-01-10"}
+    # Jan 3-7 resolve on/after Jan 6, past the Jan 5 embargo cutoff (holdout
+    # starts Jan 8, minus 3 days) -- purged. Only Jan 1-2 survive in train.
+    assert {r["date"] for r in train} == {"2025-01-01", "2025-01-02"}
+    assert len(train) + len(holdout) < len(rows)  # purged rows vanish entirely
+
+
+def test_recalibrate_refuses_a_holdout_below_the_floor(tmp_path):
+    """Regression: a 10-outcome holdout used to be enough to activate new
+    production weights. min_holdout now defaults to 30 — 90 rows at the
+    default holdout_frac=0.3 gives a holdout of ~27, below the floor, so
+    recalibrate must refuse rather than activate on so little evidence."""
+    log = EvidenceLog(tmp_path / "e.json")
+    rows, picks = synth_dataset(90)
+    for pid, ev in rows:
+        log.record(pid, "momentum", ev, {}, "s")
+    report = recalibrate(
+        log, picks, ArtifactStore(tmp_path / "a"), FeatureRegistry(),
+        min_pooled=50, min_per_strategy=300, bin_min=30, n0=300,
+        embargo_days=60,
+    )
+    assert report["activated"] is False
+    assert "insufficient rows after walk-forward split" in report["reason"]
 
 
 def test_recalibrate_refuses_small_ledger(tmp_path):

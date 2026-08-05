@@ -10,6 +10,7 @@ and traceable.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime
 
 import pandas as pd
@@ -23,10 +24,22 @@ from ..filters.risk import risk_quality_score, risk_vetoes
 from ..filters.trend import trend_score
 from ..fundamentals.engine import (
     corrected_eps_growth,
+    earnings_surprise_and_reaction,
     fundamental_score,
     quarterly_earnings_summary,
 )
+from ..fundamentals.valuation import (
+    implied_exit_pe,
+    peg_ratio,
+    pe_percentile,
+    pe_vs_sector_median,
+)
 from ..scoring.scorer import momentum_score, relative_strength_score, volume_score
+from ..shareholding import (
+    DEFAULT_PLEDGE_VETO_THRESHOLD_PCT,
+    load_shareholding,
+    pledge_veto,
+)
 from .models import TYPE_STYLE, Recommendation
 from .repository import RecommendationRepository
 
@@ -95,6 +108,32 @@ class RecommendationAnalyzer:
             except Exception as exc:
                 errors.append({"symbol": sym, "error": str(exc)})
 
+        # Valuation context (plan 11 step 31): PE percentile vs the stock's
+        # OWN long-price history, needed for the implied-exit-multiple gate.
+        # Reuses the long-fetch pattern Phase 3 added for compounders
+        # (`data.long_lookback_days`) rather than a separate long-history
+        # path — but fetched only for THIS BATCH's few symbols, never the
+        # full universe, so it stays cheap regardless of batch size.
+        long_days = int(cfg.data.get("long_lookback_days", 2500))
+        long_histories: dict[str, pd.DataFrame] = {}
+        for sym in symbols:
+            try:
+                long_histories[sym] = self.stack.primary.get_ohlcv(sym, long_days)
+            except Exception:
+                pass  # degrade gracefully — that symbol's PE percentile is just None
+
+        # Peer PEs per sector, for the PE-vs-sector-median check — same
+        # min_sector_peers gate as sector_peer_counts below, to avoid a
+        # self-referential "median" with few peers.
+        industry_pe_peers: dict[str, list[float]] = {}
+        for sym in histories:
+            try:
+                pe_val = self.stack.primary.get_fundamentals(sym).get("pe")
+            except Exception:
+                pe_val = None
+            if pe_val is not None:
+                industry_pe_peers.setdefault(industry_map.get(sym, ""), []).append(pe_val)
+
         ctx = self.features.build_context(
             histories, {s: industry_map.get(s, "") for s in histories}
         )
@@ -106,6 +145,20 @@ class RecommendationAnalyzer:
         )
 
         dims = self._active_dimensions()
+        # Peer count per sector WITHIN this recommendation batch — the same
+        # population compute_sector_rs() averaged over. With few peers (or
+        # just the symbol itself), "sector strength" is circular: the
+        # symbol's own return relative to the benchmark. Gate the standalone
+        # sector component on a minimum peer count instead.
+        sector_peer_counts = Counter(
+            industry_map.get(s, "") for s in histories
+        )
+        min_sector_peers = int(cfg.reco_analyzer.get("min_sector_peers", 3))
+
+        # Promoter pledge P1 veto (plan 11 step 34, decision 5): manual
+        # quarterly CSV only, dormant until provided — same pattern as
+        # earnings.csv. A single cheap file read for the whole batch.
+        shareholding = load_shareholding()
 
         results = []
         for rec in recos:
@@ -128,6 +181,11 @@ class RecommendationAnalyzer:
                 calibration,
                 repo,
                 dims,
+                sector_peer_counts,
+                min_sector_peers,
+                long_histories.get(rec.symbol),
+                industry_pe_peers,
+                shareholding.get(rec.symbol),
             )
             results.append(res)
 
@@ -206,6 +264,11 @@ class RecommendationAnalyzer:
         calibration,
         repo,
         dims: dict,
+        sector_peer_counts: Counter,
+        min_sector_peers: int,
+        long_df: pd.DataFrame | None = None,
+        industry_pe_peers: dict[str, list[float]] | None = None,
+        shareholding_row: dict | None = None,
     ) -> dict:
         cfg = self.cfg
         ra = cfg.reco_analyzer
@@ -236,23 +299,52 @@ class RecommendationAnalyzer:
         # --- component scores (identical standards for every source) -----
         t_score, t_reasons = trend_score(df, snap, cfg)
         m_score, m_reasons = momentum_score(snap, cfg)
-        v_score, v_reasons = volume_score(df, snap, cfg)
-        rs_score, rs_reasons = relative_strength_score(
-            snap, cfg, feats.get("sector_strength")
+        delivery = None
+        if dims["analysis_delivery_data"]["enabled"]:
+            # Plan 11 step 34: volume_score previously omitted delivery %
+            # entirely here (unlike the main scan pipeline's momentum
+            # strategy, which already passed it) — same capability-gated
+            # fetch pattern as everywhere else this optional data is used.
+            delivery_provider = self.stack.provider_for("delivery_data")
+            delivery = (
+                delivery_provider.get_delivery_data(rec.symbol)
+                if delivery_provider
+                else None
+            )
+        v_score, v_reasons = volume_score(
+            df, snap, cfg,
+            delivery["pct"] if delivery else None,
+            delivery.get("trend") if delivery else None,
         )
+        # Sector is scored ONCE, as its own standalone weighted component
+        # below — it must not also blend into relative_strength_score (that
+        # blend is for callers like the main scan pipeline that have no
+        # separate "sector" component at all).
+        rs_score, rs_reasons = relative_strength_score(snap, cfg)
         r_score, r_reasons = risk_quality_score(df, snap, cfg)
 
         qr = None
+        qf_for_surprise = None
         if rec.manual_quarterly:
             # User-corrected figures take precedence over the provider's
             # data — source quarterly financials (yfinance) can diverge
             # from official filings, especially for banks/NBFCs.
             qr = rec.manual_quarterly
         elif dims["analysis_quarterly_results"]["enabled"]:
-            qr = quarterly_earnings_summary(
-                self.stack.primary.get_quarterly_financials(rec.symbol)
-            )
+            qf_for_surprise = self.stack.primary.get_quarterly_financials(rec.symbol)
+            qr = quarterly_earnings_summary(qf_for_surprise)
         e_score = _earnings_trend_score(qr)
+
+        # Self-referential earnings surprise + price reaction (plan 11
+        # step 33) — feeds the fundamental-deterioration health branch
+        # below. "Self-referential": actual vs. this stock's OWN trailing
+        # trend, not a street-consensus estimate (unavailable to this
+        # platform) — always labelled as such.
+        surprise = (
+            earnings_surprise_and_reaction(qf_for_surprise, df)
+            if qf_for_surprise
+            else None
+        )
 
         fq = feats.get("fundamental_quality")
         if qr and qr.get("eps_yoy_pct") is not None:
@@ -267,7 +359,21 @@ class RecommendationAnalyzer:
             fq = {"score": fq_score, "positives": fq_pos, "concerns": fq_neg}
         f_score = fq["score"] if fq else 50.0
         sector_rs = feats.get("sector_strength")
-        s_score = _clamp(60 + sector_rs * 5) if sector_rs is not None else 50.0
+        sector_peers = sector_peer_counts.get(industry, 0)
+        sector_available = sector_rs is not None and sector_peers >= min_sector_peers
+        if sector_available:
+            s_score = _clamp(60 + sector_rs * 5)
+            sector_reason = (
+                f"sector RS {sector_rs:+.1f}% vs Nifty, from {sector_peers} "
+                f"recommended peers in {industry}"
+            )
+        else:
+            s_score = 50.0
+            sector_reason = (
+                f"sector strength unavailable — only {sector_peers} recommended "
+                f"peer(s) in {industry!r} (need >= {min_sector_peers} to avoid a "
+                "self-referential score) — neutral 50"
+            )
         liq_score = _clamp(snap["adtv_crore"] / 100 * 100)
         vol_score = _clamp(
             100 - snap["atr_pct"] * 15 - max(snap["volatility_ann"] - 25, 0) * 1.5
@@ -320,6 +426,41 @@ class RecommendationAnalyzer:
         upside_pct = (eff_target / current - 1) * 100
         rr = round(upside_pct / risk_pct, 2)
         resistance_dist = snap["dist_to_52w_high_pct"]
+
+        # --- valuation gate (plan 11 step 31) ---------------------------------
+        # "What PE does your target assume, and has this stock ever actually
+        # traded there?" — the R:R math above never sanity-checked the
+        # target against valuation at all; this closes that gap.
+        fund_raw = feats.get("fundamentals_raw") or {}
+        trailing_eps = fund_raw.get("eps")
+        current_pe = fund_raw.get("pe")
+        pe_pctl_info = pe_percentile(long_df, trailing_eps, current_pe)
+        implied_pe = implied_exit_pe(eff_target, trailing_eps)
+        peg = peg_ratio(current_pe, fund_raw.get("eps_growth"))
+        peers = (industry_pe_peers or {}).get(industry, [])
+        pe_sector = (
+            pe_vs_sector_median(current_pe, peers)
+            if len(peers) >= min_sector_peers
+            else None
+        )
+        valuation_flag = None
+        if pe_pctl_info is not None and implied_pe is not None:
+            p90 = pe_pctl_info["p90"]
+            if implied_pe > p90:
+                valuation_flag = (
+                    f"target implies a {implied_pe:.1f}x PE — above this stock's "
+                    f"own ~90th-percentile historical multiple ({p90:.1f}x, proxy "
+                    f"over {pe_pctl_info['n']} sessions at today's trailing EPS)"
+                )
+        valuation = {
+            "current_pe": current_pe,
+            "trailing_eps": trailing_eps,
+            "pe_percentile_own_history": pe_pctl_info,
+            "implied_exit_pe": implied_pe,
+            "peg": peg,
+            "pe_vs_sector": pe_sector,
+            "valuation_flag": valuation_flag,
+        }
         target_progress = None
         if rec.target and rec.target > entry_eff:
             target_progress = _clamp(
@@ -328,6 +469,24 @@ class RecommendationAnalyzer:
 
         # --- health (ordered deterministic rules) ---------------------------
         vetoes = risk_vetoes(df, snap, cfg)
+        if valuation_flag:
+            # The implied-exit-multiple check participates in the same
+            # veto-driven "Avoid" verdict path as every other risk flag
+            # (see `_verdict` below) — a target that assumes a PE this
+            # stock has never actually traded at is a real reason to
+            # distrust the call, not a cosmetic footnote.
+            vetoes = list(vetoes) + [valuation_flag]
+        pledge_threshold = float(
+            cfg.get("shareholding", {}).get(
+                "pledge_veto_threshold_pct", DEFAULT_PLEDGE_VETO_THRESHOLD_PCT
+            )
+        )
+        pledge_flag = pledge_veto(shareholding_row, pledge_threshold)
+        if pledge_flag:
+            # The P1 pledge veto (plan 11 step 34, decision 5) — fires
+            # only when shareholding.csv actually covers this symbol
+            # (dormant otherwise, never guessed).
+            vetoes = list(vetoes) + [pledge_flag]
         horizon_days = _parse_horizon_days(rec.metadata.get("horizon"))
         max_age = (
             horizon_days
@@ -335,6 +494,18 @@ class RecommendationAnalyzer:
             else int(ra.max_age_days.get(rec.rec_type, 365))
         )
         extended = gain_pct > float(ra.extension_pct)
+        # Fundamental-deterioration branch (plan 11 step 33): previously a
+        # results MISS could not move a call's health status at all — the
+        # health ladder was purely price/score-driven. A large miss vs.
+        # the stock's OWN trailing trend, confirmed by a negative price
+        # reaction (so it isn't just a noisy self-referential number),
+        # earns the same "Deteriorated" label the score-based rule below
+        # already uses.
+        results_miss = bool(
+            surprise is not None
+            and surprise["surprise_pct"] <= -15
+            and (surprise.get("reaction_5d_pct", surprise.get("reaction_1d_pct")) or 0) < 0
+        )
         if target_hit:
             health = "Already achieved target"
             health_reason = (
@@ -359,6 +530,16 @@ class RecommendationAnalyzer:
             health_reason = (
                 f"Up {gain_pct:+.1f}% since entry — it's risen further/faster than "
                 f"is comfortable to chase at this price."
+            )
+        elif results_miss:
+            health = "Deteriorated"
+            reaction_pct = surprise.get("reaction_5d_pct", surprise.get("reaction_1d_pct"))
+            health_reason = (
+                f"Latest quarter missed its own 4-quarter trailing-trend "
+                f"extrapolation by {surprise['surprise_pct']:+.1f}% (self-referential "
+                f"baseline, not street consensus), and the stock reacted "
+                f"{reaction_pct:+.1f}% over the sessions that followed — a real "
+                f"fundamental deterioration, not just a technical wobble."
             )
         elif overall < 45 or (current < entry_eff * 0.97 and t_score < 40):
             health = "Deteriorated"
@@ -408,9 +589,24 @@ class RecommendationAnalyzer:
         attach_evidence(holder, calibration, cfg)
         evidence = holder["evidence"]
 
+        # confidence blends: how many components clear a "good" bar, the
+        # overall score itself, AND how much of the fundamentals data we
+        # actually got back (plan 11 step 30) — previously this was purely
+        # a restatement of `overall`/component counts, so two calls with
+        # identical scores but wildly different fundamentals coverage
+        # (one fully data-backed, one running on neutral-50 guesses)
+        # reported identical confidence. fundamental_coverage_pct is None
+        # when the active provider doesn't supply fundamentals_detailed at
+        # all (never attempted, as opposed to attempted-and-thin); treat
+        # that as 0 coverage for this purpose — we still don't know.
+        fund_derived = feats.get("fundamentals_derived")
+        coverage_pct = (
+            fund_derived.get("fundamental_coverage_pct") if fund_derived else 0.0
+        ) or 0.0
         confidence = round(
-            (sum(1 for v in components.values() if v >= 60) / len(components)) * 50
-            + overall / 100 * 50,
+            (sum(1 for v in components.values() if v >= 60) / len(components)) * 35
+            + overall / 100 * 35
+            + coverage_pct / 100 * 30,
             1,
         )
 
@@ -427,6 +623,7 @@ class RecommendationAnalyzer:
                 "overall": round(overall, 2),
                 "grade": _grade_fn(overall),
                 "confidence": confidence,
+                "fundamental_coverage_pct": round(coverage_pct, 1),
                 "components": components,
                 "weights": w,
                 "factor_contributions": contributions,
@@ -437,6 +634,7 @@ class RecommendationAnalyzer:
                 "volume": v_reasons[:2],
                 "relative_strength": rs_reasons[:2],
                 "risk": r_reasons[:2],
+                "sector": [sector_reason],
                 "fundamentals": (
                     fq["positives"][:3]
                     if fq
@@ -478,6 +676,7 @@ class RecommendationAnalyzer:
                     and not target_hit
                 ),
             },
+            "valuation": valuation,
             "timeline": {
                 "price_at_reco": round(price_at_reco, 2),
                 "highest_since": round(highest, 2),
@@ -515,6 +714,10 @@ class RecommendationAnalyzer:
         }
         if qr:
             result["quarterly_results"] = qr
+        if surprise:
+            result["earnings_surprise"] = surprise
+        if shareholding_row:
+            result["shareholding"] = dict(shareholding_row, pledge_veto=pledge_flag)
         lp = result["level_performance"] or {}
         repo.record_snapshot(
             rec.id,
@@ -710,22 +913,37 @@ def _parse_horizon_days(text: str | None) -> int | None:
     return max(nums) * _HORIZON_UNIT_DAYS[unit_match.group(0).lower()]
 
 
+_EARNINGS_TREND_WINSOR_PCT = 50.0  # cap a single quarter's growth reading before scoring
+
+
 def _earnings_trend_score(qr: dict | None) -> float:
-    """0-100 from YoY quarterly revenue/profit trend. Neutral 50 when the
-    flag is off, the provider lacks the capability, or data is thin —
-    same fallback pattern as the fundamentals/sector components."""
+    """0-100 from YoY (or QoQ-fallback — see `quarterly_earnings_summary`)
+    quarterly revenue/profit trend. Neutral 50 when the flag is off, the
+    provider lacks the capability, or data is thin — same fallback
+    pattern as the fundamentals/sector components.
+
+    Two fixes over the naive `(revenue_pct + profit_pct) / 2` average
+    (plan 11 step 33): (1) winsorize each reading at
+    +/-`_EARNINGS_TREND_WINSOR_PCT`% before scoring — an unwinsorized
+    reading can blow out to +100s of % purely from a low prior-year base,
+    not a real trend; (2) weight PROFIT growth more heavily (70/30) than
+    revenue growth rather than a flat average — a margin collapse (deeply
+    negative profit growth) alongside base-effect-inflated revenue growth
+    could previously average out to a falsely healthy positive score."""
     if not qr:
         return 50.0
-    pcts = [
-        p
-        for p in (qr.get("revenue_yoy_pct"), qr.get("profit_yoy_pct"))
-        if p is not None
-    ]
-    if not pcts:
+    rev_pct = qr.get("revenue_yoy_pct")
+    profit_pct = qr.get("profit_yoy_pct")
+    if rev_pct is None and profit_pct is None:
         return 50.0
-    return _clamp(
-        50 + (sum(pcts) / len(pcts)) * 2
-    )  # +/-25% yoy -> +/-50 pts from neutral
+    cap = _EARNINGS_TREND_WINSOR_PCT
+    rev_w = _clamp(rev_pct, -cap, cap) if rev_pct is not None else None
+    profit_w = _clamp(profit_pct, -cap, cap) if profit_pct is not None else None
+    if rev_w is not None and profit_w is not None:
+        blended = 0.7 * profit_w + 0.3 * rev_w
+    else:
+        blended = profit_w if profit_w is not None else rev_w
+    return _clamp(50 + blended * 2)  # +/-25% blended -> +/-50 pts from neutral
 
 
 def _level_comparison(levels: dict | None) -> list[dict] | None:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,6 +49,22 @@ def file_lock(target: Path):
         os.close(fd)
 
 
+def _replace_with_retry(tmp: str, target: Path, attempts: int = 6, delay: float = 0.05) -> None:
+    """os.replace onto `target` can transiently fail on Windows with
+    PermissionError [WinError 5] when antivirus/indexing briefly opens a
+    just-created file — retry with backoff instead of a spurious failure.
+    # ponytail: fixed retry count/delay, bump if it still flakes under load.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
 def atomic_write_json(target: Path, data) -> None:
     """Write JSON atomically under an inter-process lock."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +74,7 @@ def atomic_write_json(target: Path, data) -> None:
         try:
             with os.fdopen(fd, "w") as fh:
                 json.dump(data, fh, indent=2, default=str)
-            os.replace(tmp, target)
+            _replace_with_retry(tmp, target)
         except BaseException:
             try:
                 os.unlink(tmp)

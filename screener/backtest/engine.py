@@ -90,6 +90,16 @@ def run_backtest(
 
     day_count = 0
     for today in all_dates:
+        # Snapshot of positions actually held coming INTO today, before any
+        # exit/entry mutation below — the one ledger the equity curve marks
+        # against. This fixes two bugs: (1) a position exited today used to
+        # be deleted before the mark-equity loop ran, so the exit day's P&L
+        # (often the worst day, e.g. a stop-out) never entered the equity
+        # series; (2) a position entered today (added below, for fill
+        # tomorrow) used to be marked today too, a day before it existed.
+        open_before = set(positions)
+        exited_today: dict[str, float] = {}  # sym -> today's net realized return leg
+
         # ---- manage open positions -------------------------------------
         for sym in list(positions):
             df = histories[sym]
@@ -147,6 +157,11 @@ def run_backtest(
                     r2 = net_exit / trade.add_entry - 1
                     trade.blended_ret = round((r1 + 0.5 * r2) / 1.5 * 100, 4)
                 closed.append(trade)
+                # Book today's leg into the equity curve net of cost, against
+                # yesterday's close (or the entry price if entered today).
+                idx = df.index.get_loc(today)
+                prev_close = float(df["close"].iloc[idx - 1]) if idx > 0 else trade.entry
+                exited_today[sym] = net_exit / prev_close - 1
                 del positions[sym]
 
         # ---- periodic re-scan for new entries ---------------------------
@@ -221,14 +236,21 @@ def run_backtest(
                 positions[sym] = trade
 
         # ---- mark equity -------------------------------------------------
+        # Ledger = positions held coming into today (open_before): exited
+        # ones book their net realized leg, still-open ones mark to market.
+        # A position entered today (added above, fill tomorrow) is excluded
+        # -- it wasn't held today and enters open_before tomorrow instead.
         daily_ret = 0.0
-        n = max(len(positions), 1)
-        for sym, trade in positions.items():
-            df = histories[sym]
-            if today in df.index:
-                idx = df.index.get_loc(today)
-                if idx > 0:
-                    daily_ret += df["close"].iloc[idx] / df["close"].iloc[idx - 1] - 1
+        n = max(len(open_before), 1)
+        for sym in open_before:
+            if sym in exited_today:
+                daily_ret += exited_today[sym]
+            elif sym in positions:
+                df = histories[sym]
+                if today in df.index:
+                    idx = df.index.get_loc(today)
+                    if idx > 0:
+                        daily_ret += df["close"].iloc[idx] / df["close"].iloc[idx - 1] - 1
         equity.append(equity[-1] * (1 + daily_ret / n))
         day_count += 1
 

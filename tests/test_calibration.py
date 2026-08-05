@@ -80,6 +80,40 @@ def test_attach_evidence_band_and_fallback(cfg):
     assert pick_none["evidence"]["calibrated"] is False
 
 
+def test_attach_evidence_refuses_mismatched_component_set(cfg):
+    """Regression: calibration.json is always built with fund={}
+    (fundamentals_available=False) — attaching its bands to a live pick
+    scored WITH real fundamentals would compare two different scales.
+    Must refuse and fall back to uncalibrated instead."""
+    cal = {
+        "fundamentals_available": False,
+        "positional": {
+            "overall": {"n": 100, "p_t1": 0.8, "p_t2": 0.6, "p_stop": 0.2,
+                        "p_win": 0.7, "avg_win_pct": 5.0, "avg_loss_pct": -2.5,
+                        "ev_pct": 2.75},
+            "bands": {"80+": {"n": 50, "p_t1": 0.85, "p_t2": 0.65, "p_stop": 0.15,
+                              "p_win": 0.75, "avg_win_pct": 5.5, "avg_loss_pct": -2.2,
+                              "ev_pct": 3.58}},
+        },
+    }
+    pick = {"score": {"total": 86.0, "fundamentals_available": True}}
+    attach_evidence(pick, cal, cfg)
+    assert pick["evidence"]["calibrated"] is False
+    assert "fundamentals_available" in pick["evidence"]["note"]
+
+    # matching component sets: attaches normally
+    pick_match = {"score": {"total": 86.0, "fundamentals_available": False}}
+    attach_evidence(pick_match, cal, cfg)
+    assert pick_match["evidence"]["calibrated"] is True
+
+
+def test_build_calibration_records_fundamentals_unavailable(cfg):
+    hist = {"AAA": make_uptrend(days=450, seed=73)}
+    bench = make_bull_benchmark(days=450)
+    cal = build_calibration(hist, bench, cfg)
+    assert cal["fundamentals_available"] is False
+
+
 def test_save_load_roundtrip(tmp_path):
     cfg = load_config(overrides={"calibration": {"file": str(tmp_path / "cal.json")}})
     cal = {"positional": {"overall": {"n": 1}, "bands": {}}, "generated": "x"}

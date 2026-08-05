@@ -21,7 +21,13 @@ from .data.universe import load_constituents, passes_tradability
 from .filters.risk import risk_vetoes
 from .filters.trend import ema_alignment
 from .indicators.engine import compute_snapshot
-from .regime import assess_regime, compute_breadth, compute_sector_rs
+from .narrative.validate import validate_narrative
+from .regime import (
+    _TREND_TO_LEGACY,
+    assess_regime,
+    compute_breadth,
+    compute_sector_rs_enriched,
+)
 from .scoring.recommender import build_explanation, build_trade_plan, confidence_score
 from .scoring.scorer import composite_score
 from .scoring.value import (
@@ -49,8 +55,11 @@ class ScanResult:
     detected_regime: dict | None = None
     regime_overridden: bool = False
     sector_rs: dict = field(default_factory=dict)
+    sector_table: list = field(default_factory=list)
     stage_buckets: dict[int, list[dict]] = field(default_factory=dict)
     narrative_index: dict[str, dict] = field(default_factory=dict)
+    trade_today: dict | None = None
+    new_entries_allowed: bool = True
 
     def top_picks(self, n: int = 2) -> list[dict]:
         return self.candidates[:n]
@@ -76,7 +85,13 @@ def run_scan(
     cfg: Config,
     symbols: list[str] | None = None,
     regime_override: str | None = None,
+    progress_callback=None,
+    closed_returns: list[float] | None = None,
 ) -> ScanResult:
+    """`progress_callback(scanned: int, total: int)`, if given, is invoked
+    after each symbol's history is loaded — the web layer uses this to
+    surface "scanning… N/total" instead of leaving the dashboard blank for
+    the full run."""
     universe = load_constituents(bool(cfg.universe.refresh_constituents))
     if symbols:
         universe = universe[universe["symbol"].isin([s.upper() for s in symbols])]
@@ -87,12 +102,23 @@ def run_scan(
     # Pass 1: load histories.
     histories: dict[str, pd.DataFrame] = {}
     meta: dict[str, tuple[str, str]] = {}
-    from .core.dataquality import check_ohlcv
+    from .core.dataquality import check_ohlcv, repair_unadjusted_split
 
-    for row in universe.itertuples(index=False):
+    total = len(universe)
+    for i, row in enumerate(universe.itertuples(index=False), 1):
         try:
             df = provider.get_ohlcv(row.symbol, int(cfg.data.lookback_days))
             dq = check_ohlcv(df)
+            # A >40% single-day move MAY be an unadjusted split rather than
+            # a data error — attempt a repair before treating it as an
+            # exclusion (plan 11 Phase 5 step 38c); only drop, with a
+            # clearly distinguishable reason, if repair isn't confident.
+            if dq and any("close-to-close move" in p for p in dq):
+                df, repaired, reason = repair_unadjusted_split(df)
+                if repaired:
+                    dq = check_ohlcv(df)
+                elif reason:
+                    dq = [p if "close-to-close move" not in p else f"{p} ({reason})" for p in dq]
             if dq:
                 result.errors.append(
                     {
@@ -109,6 +135,9 @@ def run_scan(
         except Exception as exc:
             log.warning("Failed to load %s: %s", row.symbol, exc)
             result.errors.append({"symbol": row.symbol, "error": repr(exc)})
+        finally:
+            if progress_callback is not None:
+                progress_callback(i, total)
 
     # Pass 2: Advanced market regime detection.
     breadth = (
@@ -120,12 +149,20 @@ def run_scan(
     detected_regime = assess_regime(benchmark, cfg, breadth)
 
     if regime_override:
+        # Mode must follow the same mapping auto-detection uses (regime.py's
+        # _TREND_TO_LEGACY): Strong Bull/Bull -> momentum; Sideways/Correction
+        # -> momentum (caution, not value); Bear -> value. Selecting the
+        # auto-detected regime must be a no-op, so this must never diverge
+        # from assess_regime. `label` keeps the user's exact selection
+        # (not collapsed) so the UI can show what was actually chosen.
+        legacy_label = _TREND_TO_LEGACY.get(
+            regime_override.strip().title(), regime_override.lower()
+        )
         effective_regime = dict(detected_regime)
         effective_regime["label"] = regime_override.lower()
         effective_regime["mode"] = (
-            "momentum"
-            if regime_override.lower() in ("strong bull", "bull")
-            else "value"
+            "value" if (legacy_label == "bear" and bool(cfg.regime.enabled))
+            else "momentum"
         )
         effective_regime["notes"] = list(effective_regime.get("notes", [])) + [
             f"Regime overridden by user to: {regime_override}"
@@ -136,6 +173,22 @@ def run_scan(
     result.regime = effective_regime
     result.detected_regime = detected_regime
     result.regime_overridden = bool(regime_override)
+
+    # "Trade today?" panel (plan 11 step 24) — composes engines that
+    # already ran above (regime, breadth) plus the circuit breaker and
+    # index-level distribution days/follow-through day. A failure here
+    # must never abort the scan; it defaults to entries allowed.
+    try:
+        from .trade_today import build_trade_today
+
+        result.trade_today = build_trade_today(
+            benchmark, cfg, effective_regime, breadth, closed_returns
+        )
+        result.new_entries_allowed = bool(result.trade_today["new_entries_allowed"])
+    except Exception:
+        log.warning("trade-today panel failed; defaulting to entries allowed", exc_info=True)
+        result.trade_today = None
+        result.new_entries_allowed = True
 
     # Build MarketRegime dataclass for the orchestrator (which still expects it)
     from .core.market_regime_intelligence import MarketRegime
@@ -150,12 +203,32 @@ def run_scan(
         notes=effective_regime.get("notes", []),
     )
 
-    result.sector_rs = compute_sector_rs(
+    # Sector intelligence (plan 11 step 32): richer, index-based sector
+    # numbers where the provider supports 'sector_indices', falling back to
+    # the old constituent-derived compute_sector_rs otherwise.
+    index_fetch_fn = (
+        provider.get_index_ohlcv if "sector_indices" in provider.capabilities else None
+    )
+    result.sector_rs = compute_sector_rs_enriched(
         histories,
         {s: meta[s][1] for s in histories},
         benchmark,
         int(cfg.sector.rs_period),
+        index_fetch_fn,
     )
+
+    # Sector rotation table (plan 11 step 32) for the dashboard — rank +
+    # rank-change + quadrant per sector. Independent of the enrichment
+    # above (that feeds scoring; this feeds display) so a fetch failure
+    # here can never affect scan candidates, only the dashboard panel.
+    result.sector_table = []
+    if index_fetch_fn is not None:
+        try:
+            from .sector_intelligence import build_sector_table
+
+            result.sector_table = build_sector_table(index_fetch_fn)
+        except Exception:
+            log.warning("sector rotation table build failed", exc_info=True)
 
     log.info(
         "Regime: %s, Confidence: %.2f",
@@ -197,6 +270,9 @@ def run_scan(
             try:
                 features = engine.compute_symbol(sym, df, ctx, industry=industry)
                 features["name"] = name
+
+                if not result.new_entries_allowed:
+                    continue  # "Trade today?" says no new entries (plan 11 step 24)
 
                 # Evaluate using all active strategies
                 for strat_name, weight in active_strategies.items():
@@ -258,7 +334,14 @@ def run_scan(
                     )
                 narrative = features.get("narrative")
                 if narrative:
-                    result.narrative_index[sym] = asdict(narrative)
+                    violations = validate_narrative(narrative)
+                    if violations:
+                        log.warning(
+                            "Narrative consistency violations for %s: %s", sym, violations
+                        )
+                    narrative_dict = asdict(narrative)
+                    narrative_dict["consistency_warnings"] = violations
+                    result.narrative_index[sym] = narrative_dict
             except Exception as exc:
                 log.warning("Failed to analyze %s: %s", sym, exc)
                 result.errors.append({"symbol": sym, "error": repr(exc)})
@@ -285,16 +368,21 @@ def run_scan(
             ctx.universe_rs_values = universe_rs_values
 
         candidates_by_mode: dict[str, list[dict]] = {m: [] for m in modes}
-        for sym, features in features_by_symbol.items():
-            for m in modes:
-                try:
-                    res = all_strategies[m].evaluate(features, ctx=ctx)
-                    if res and res.get("status") == "candidate":
-                        candidates_by_mode[m].append(res)
-                    elif res:
-                        result.rejected.append(res)
-                except Exception as strat_exc:
-                    log.warning("Strategy %s failed for %s: %s", m, sym, strat_exc)
+        if result.new_entries_allowed:
+            for sym, features in features_by_symbol.items():
+                for m in modes:
+                    try:
+                        res = all_strategies[m].evaluate(features, ctx=ctx)
+                        if res and res.get("status") == "candidate":
+                            candidates_by_mode[m].append(res)
+                        elif res:
+                            result.rejected.append(res)
+                    except Exception as strat_exc:
+                        log.warning("Strategy %s failed for %s: %s", m, sym, strat_exc)
+        # else: "Trade today?" says no new entries (plan 11 step 24) — stage
+        # buckets and narrative index above are still computed (they're
+        # informational, not new-entry candidates); existing positions are
+        # unaffected (monitor.py is a separate code path).
 
         top_n = int(cfg.scoring.top_n) if cfg.get("scoring") else 5
         combined: list[dict] = []
@@ -351,7 +439,11 @@ def run_scan(
         except Exception:
             log.exception("TQS scoring failed; scan continues without TQS")
 
-    # Earnings-date awareness (user-supplied calendar; dormant without it).
+    # Earnings-date awareness (user-supplied calendar; auto-populated by
+    # the CLI's `scan` command when the NSE provider is enabled — plan 11
+    # step 33; `run_scan` itself only READS whatever calendar already
+    # exists, so calling it never has the side effect of writing to
+    # earnings.csv).
     from .earnings import flag_pick, load_earnings
 
     calendar = load_earnings()
@@ -383,6 +475,22 @@ def run_scan(
 
     top_n = int(cfg.scoring.top_n) if cfg.get("scoring") else 5
     ExplainabilityService.inject_runner_up_comparisons(result.candidates, top_n)
+
+    # Position sizing (Phase 1 UX-clarity plan): every displayed pick gets
+    # a concrete "how many shares, how much ₹ at risk" answer, not just the
+    # QuantPlatform/CLI portfolio path.
+    from .core.risk import size_position
+
+    re_cfg = cfg.risk_engine
+    capital = float(re_cfg.capital)
+    risk_pct = float(re_cfg.risk_per_position_pct)
+    max_position_pct = float(re_cfg.max_position_pct)
+    for c in result.candidates:
+        plan = c["trade_plan"]
+        entry = plan["current_price"] if "current_price" in plan else plan["entry"]
+        c["sizing"] = size_position(
+            entry, plan["stop_loss"], capital, risk_pct, max_position_pct
+        )
 
     from .registry import JsonScanRegistry
 

@@ -92,12 +92,15 @@ def test_platform_excludes_bad_data(cfg):
 # -------------------------------------------------------- strategy freeze ---
 
 def test_unvalidated_strategies_ship_disabled():
+    """swing was rewritten with a dedicated validation harness (plan 11
+    step 23, `screener validate-strategy swing`) and is enabled by default;
+    breakout/mean_reversion/trend_following remain unvalidated and disabled."""
     from screener.strategies import STRATEGY_REGISTRY, build_strategies
     default = build_strategies(load_config())
-    assert set(default) == {"momentum", "value", "intraday"}
-    # registry still holds all seven; enabling is one config flip
+    assert set(default) == {"momentum", "value", "intraday", "swing"}
+    # registry still holds all seven; enabling any remaining one is one config flip
     all_on = build_strategies(load_config(overrides={"strategies": {
-        s: {"enabled": True} for s in ("swing", "breakout", "mean_reversion",
+        s: {"enabled": True} for s in ("breakout", "mean_reversion",
                                        "trend_following")}}))
     assert len(all_on) == 7
     assert set(STRATEGY_REGISTRY) >= {"swing", "breakout", "mean_reversion",

@@ -24,13 +24,40 @@ providers:
 # DISABLED. Enable each only after running its walk-forward validation.
 strategies:
   max_picks_per_strategy: 2
-  momentum:        {enabled: true}    # calibrated (see `calibrate`)
-  value:           {enabled: true}    # bear-regime coverage; thin fundamentals
+  # max_hold_days (optional, per strategy): monitor.py's per-strategy hold
+  # window (plan 11 step 20) — replaces the single global
+  # targets.holding_days_max for positions that record which strategy
+  # picked them. Strategies without this key fall back to
+  # targets.holding_days_max (momentum, or "value" -> value.holding_days_max),
+  # so existing/manual positions.yaml entries with no `strategy` field are
+  # unaffected.
+  momentum:        {enabled: true, max_hold_days: 30}    # calibrated (see `calibrate`)
+  value:           {enabled: true}    # bear-regime coverage; thin fundamentals; see value.holding_days_max
   intraday:        {enabled: true}    # has its own backtester
-  swing:           {enabled: false}   # UNVALIDATED — no backtest evidence yet
+  # Rewritten (plan 11 step 23) to be ATR-normalized/config-driven, with a
+  # dedicated `screener validate-strategy swing` harness. Enabled by
+  # explicit user request rather than a passing live validation run — this
+  # sandbox has no network access to fetch real price history, so no
+  # strategy_validation_swing.json evidence artifact exists yet. Run
+  # `screener validate-strategy swing` yourself and review that artifact
+  # before trusting swing picks with real money; disable again if the
+  # holdout gate fails.
+  swing:
+    enabled: true
+    max_hold_days: 15
+    min_pullback_atr_mult: 0.5    # pullback shallower than this ATR-multiple: too
+                                  # shallow to be a real pullback (noise, not a setup)
+    max_pullback_atr_mult: 3.0    # deeper than this: no longer a "shallow" pullback
+    impulse_lookback: 40          # bars used to measure the prior impulse leg
+                                  # (the "measured move" projected forward as the target)
   breakout:        {enabled: false}   # UNVALIDATED — no backtest evidence yet
   mean_reversion:  {enabled: false}   # UNVALIDATED — no backtest evidence yet
   trend_following: {enabled: false}   # UNVALIDATED — no backtest evidence yet
+  # compounder: a standalone SCREEN (plan 11 step 28), not a scored/ranked
+  # scan strategy — deliberately kept out of the ordinary scan/platform
+  # path (disabled here) and run only via the dedicated `screener
+  # compounders` command, which instantiates it directly.
+  compounder:      {enabled: false}
 
 # --- Experimental engines (evidence-gated; default OFF) ----------------------
 experimental:
@@ -68,6 +95,10 @@ reco_analyzer:
     analysis_fii_dii: true
     analysis_market_breadth: true
     analysis_quarterly_results: true   # yoy quarterly revenue/profit block
+  min_sector_peers: 3            # below this many recommended peers in the
+                                  # same industry, sector strength is
+                                  # self-referential (own return vs Nifty) —
+                                  # report it unavailable (neutral 50) instead
   weights:                       # component weights for the overall score
     technical: 0.16
     momentum: 0.13
@@ -105,7 +136,13 @@ tqs:
 
 # --- Shared risk engine ------------------------------------------------------
 risk_engine:
-  capital: 1000000              # portfolio capital, Rs
+  capital: 1000000              # portfolio capital, Rs — legacy/whole-pool key.
+  # core_capital / trading_capital (optional, plan 11 step 25 decision 6):
+  # explicit split of the pool across the two books. Leave both unset to
+  # keep pre-Phase-3 behaviour: 100% of `capital` counts as the trading
+  # book. `daytrade.capital` below is a separate intraday pool either way.
+  # core_capital: 500000
+  # trading_capital: 500000
   risk_per_position_pct: 1.0    # % of capital risked per position
   max_position_pct: 20.0        # cap on single-position value
   max_total_positions: 6        # across all strategies
@@ -140,6 +177,14 @@ data:
   lookback_days: 400            # calendar days of history to download
   cache_dir: ".cache"
   cache_ttl_hours: 12
+  long_lookback_days: 2500      # ~10 years — plan 11 step 29: an OPT-IN deeper
+                                  # fetch used only when narrative timeframes
+                                  # include weekly/monthly (compounders screen,
+                                  # step 28), never a blanket increase to the
+                                  # live per-symbol scan above. Weekly stage
+                                  # classification needs 150+ WEEKLY bars of its
+                                  # own (~3 years of daily data at minimum);
+                                  # this default gives comfortable headroom.
 
 trend:
   ema_fast: 20
@@ -184,6 +229,25 @@ narrative:
     stage2_min_evidence_strong: 55
     weak_evidence_high_risk: 30
     weak_evidence_avoid: 15
+  risk:                          # multi-component risk model knobs (literature priors,
+                                  # uncalibrated — plan 09 step 6)
+    weights: {market: 0.15, volatility: 0.20, liquidity: 0.15, gap: 0.15, event: 0.10, structural: 0.25}
+    atr_low_pct: 1.5              # ATR% at/below this scores low volatility risk
+    atr_high_pct: 5.0             # ATR% at/above this scores full volatility risk
+    thin_adtv_crore: 1.0          # ADTV (Rs crore) at/below this reads as thin/illiquid
+    deep_adtv_crore: 25.0         # ADTV at/above this reads as deep/liquid
+    extended_ext_pct: 20          # extension above the 150-MA beyond this raises gap risk
+    event_window_days: 10         # earnings within this many days = event risk
+    category_cuts: [20, 40, 60, 80]  # score cutoffs for Very Low/Low/Moderate/High/Very High
+  opportunity:                   # Current Opportunity / Execution Quality knobs
+                                  # (literature priors, uncalibrated — plan 09 step 7)
+    chase_penalty_mult: 2.0       # points subtracted per % extended beyond health.extended_ext_pct
+  breakout:                      # breakout guidance knobs (literature priors — plan 09 step 9)
+    max_chase_pct: 5.0            # beyond this % past the breakout level, treat it as chasing
+    stop_atr_mult: 2.0            # stop distance in ATR multiples (mirrors filters/risk.py's 2x-ATR convention)
+    default_target_pct: 15.0      # fallback projection when history has no measured impulse legs
+  timelines:                     # stock-specific timeline knobs (plan 09 step 9)
+    min_legs_to_measure: 4        # below this, fall back to the stage-prior horizons
 
 momentum:
   rsi_period: 14
@@ -214,12 +278,26 @@ risk:
   gap_exhaustion_pct: 5.0       # recent large gap-up treated as exhausted
   distribution_days_max: 4      # in last 25 sessions
   min_rr_ratio: 1.5             # reject picks with reward/risk below this
+  # Floor under the structural stop (recommender.py) so a naturally tight
+  # base can't produce an unrealistically close stop (slippage/whipsaw risk
+  # on a live order) — but note this DOUBLES the risked % on any base
+  # tighter than this floor, since it silently overrides the structural
+  # stop with a wider one (plan 11 step 21). Lower it once execution
+  # quality (spreads/slippage) has been checked for tight-base names.
+  min_stop_floor_pct: 3.0
 
 patterns:
   base_lookback: 30             # consolidation base window
   tight_base_range_pct: 12.0    # high-low range of base considered "tight"
   breakout_proximity_pct: 5.0   # within this of 52w high = breakout zone
   vcp_contraction_ratio: 0.75   # recent ATR vs earlier ATR must be below this
+  # Setup library (plan 11 step 22) -------------------------------------------
+  vcp_min_legs: 2                       # true multi-leg VCP: this many successive
+                                         # contracting-depth/drying-volume legs required
+  retest_tolerance_pct: 3.0             # breakout-retest: how close to the
+                                         # remembered level counts as "retesting"
+  pullback_reclaim_touch_lookback: 5    # sessions to look back for a 20-EMA touch
+  pullback_reclaim_touch_pct: 1.0       # how close to the 20-EMA counts as "touched"
 
 fundamentals:
   roe_min: 0.15
@@ -257,6 +335,20 @@ targets:
   holding_days_min: 20
   holding_days_max: 30
   stop_atr_multiple: 2.0
+  trigger_valid_days: 5          # buy-stop breakout trigger (recommender.py):
+                                  # cancel the plan if not triggered within this
+                                  # many sessions (plan 11 step 21)
+
+targets_core:                    # long-term "core" book (plan 11 steps 25/26).
+                                  # Deliberately NO holding_days_max and no
+                                  # upside cap — a compounder is never time-
+                                  # or price-capped out. Exit is stage_trail's
+                                  # own rules only: a WEEKLY close below the
+                                  # 150-day MA, or a Stage 4 classification.
+  exit_mode: "stage_trail"
+  trail_atr_mult: 2.5            # ratcheting trail = max(150-day MA, high-water
+                                  # mark - this * ATR); mirrors backtest.trail_atr_mult
+                                  # but WITHOUT its 2x-holding-days time cap
 
 regime:
   enabled: true                 # gate momentum entries on market health
@@ -266,6 +358,21 @@ regime:
                                 # least this many symbols were scanned (a
                                 # partial scan is a sample, not the market)
   caution_confidence_haircut: 0.85  # confidence multiplier in caution regime
+  fii_dii_bearish_threshold_cr: 1000       # plan 11 step 34: net FII selling beyond
+                                             # this (Rs Cr, single day) reads as a
+                                             # bearish regime tilt — literature prior,
+                                             # uncalibrated (holdout IC not yet measured)
+  fii_dii_bearish_confidence_haircut: 0.9   # regime confidence multiplier applied
+                                             # on a bearish FII tilt
+
+trade_today:                    # "Trade today?" panel (plan 11 step 24)
+  # Deliberately high: an ordinary bear/caution regime (which already has
+  # its own value-mode coverage) should be reported, not blocked. This is
+  # a hard stop reserved for genuinely extreme, 1987/2020-style
+  # institutional-selling readings (O'Neil treats 5-6 distribution days
+  # as a warning, 8+ as a serious red flag; 10 is deliberately above that
+  # so ordinary corrections keep trading).
+  dist_days_block: 10
 
 calibration:
   file: "calibration.json"      # written by `screener calibrate`
@@ -277,7 +384,15 @@ value:                          # complementary mode used when regime is bear
   max_drawdown_pct: 60          # deeper = distressed, skip
   rsi_min: 35                   # stabilization band
   rsi_max: 60
-  pe_max: 35                    # hard cap when PE is known
+  pe_max: 35                    # BASE hard cap when PE is known; overridden per
+                                  # industry by pe_max_by_sector below (plan 11
+                                  # step 31) — literature priors, not backtested
+  pe_max_by_sector:              # sector-relative overrides (case-insensitive
+                                  # match on the NSE `industry` string); an
+                                  # industry with no entry here keeps pe_max above
+    financial services: 22       # banks/NBFCs rarely justify growth-style multiples
+    information technology: 45
+    fmcg: 45
   stop_pct: 8.0
   min_upside_pct: 8.0
   max_upside_pct: 15.0
@@ -294,12 +409,52 @@ sector:
   rs_period: 63                 # sessions for sector relative strength
   blend: 0.25                   # weight of sector RS inside the RS component
 
+shareholding:                    # plan 11 step 34, decision 5
+  pledge_veto_threshold_pct: 20.0  # promoter pledge >= this % of promoter
+                                     # holding fires the Reco Analyzer's P1
+                                     # veto (INTELLIGENCE_STUDY.md §2.7/§16
+                                     # item 9) — dormant until
+                                     # shareholding.csv is provided (manual
+                                     # CSV only; no NSE/BSE scraping)
+
+earnings:                       # plan 11 step 33
+  auto_populate: true           # fetch NSE's event calendar each scan (cached
+                                  # 24h; MERGES with, never replaces, a manually
+                                  # maintained earnings.csv) when the 'nse'
+                                  # provider is enabled; a fetch failure just
+                                  # keeps whatever calendar already exists
+
+compounders:                     # `screener compounders` quality-durability screen
+                                  # (plan 11 step 28) — literature priors, not
+                                  # backtest-calibrated (see strategies/compounder.py).
+  roe_min: 0.15                  # ROE floor, mirrors fundamentals.roe_min
+  roe_years_min: 3               # ROE must clear roe_min in at least this many
+                                  # of the last 4 annual periods
+  roe_max_std: 0.08              # year-to-year ROE standard deviation ceiling
+                                  # (consistency, not just a high average)
+  ocf_pat_min: 0.7                # operating cash flow / profit-after-tax floor
+                                  # — cash-quality-of-earnings check
+  min_adtv_crore: 20.0            # same liquidity floor as universe.min_adtv_crore
+                                  # (decision 4: the knob to relax later, deliberately)
+  min_price: 100.0
+
+portfolio_tax:                  # per-tranche LTCG/STCG (plan 11 step 27) — replaces
+                                  # the flat-STCG-only assumption used elsewhere
+                                  # (backtest.stcg_tax_pct); India: LTCG applies
+                                  # to holdings > 12 months.
+  ltcg_pct: 12.5
+  stcg_pct: 20.0                 # mirrors backtest.stcg_tax_pct's rate
+
 ui:
   port: 8765
   positions_file: "positions.yaml"
   monitor_interval_minutes: 30   # background re-check cadence while UI runs
   daily_scan_time: "16:15"       # weekday auto-scan after market close ("" = off)
   notifications: true            # macOS desktop notifications on verdict changes
+
+watchlist:
+  file: "watchlist.yaml"         # persisted via StateStore, same pattern as positions.yaml
+  approaching_pct: 1.0           # within this % of the trigger reads as APPROACHING
 
 daytrade:
   capital: 500000            # trading capital in Rs (sizing base)
@@ -328,3 +483,28 @@ backtest:
   exit_mode: "fixed"            # "fixed" (stop/target/time) or "trail"
   trail_atr_mult: 2.5           # trailing-stop distance (exit_mode: trail)
   pyramid: false                # add 0.5x at +1R with stop to breakeven (trail mode)
+
+narrative_backtest:
+  file: "narrative_backtest.json"   # written by `screener narrative-backtest`
+  years: 10                    # history depth to FETCH (not data.lookback_days, which
+                               # is the 400-day live-scan window — useless for backtest)
+  horizons: [20, 60, 120]      # test all three; 60 is primary. A signal that appears at
+                               # only one horizon is suspect and must be reported as such
+  primary_horizon: 60          # the one the gate keys off
+  sample_every_days: 60        # == primary_horizon ⇒ NON-OVERLAPPING headline windows
+  exploratory_every_days: 10   # denser cadence, exploratory tests only, never gating
+  warmup_bars: 260             # matches calibration.py's range() floor
+  min_sample: 50               # per-bucket floor before a fitted number is trusted
+  embargo_days: 60             # >= primary_horizon, or the holdout leaks into train
+  min_resolved: 200            # below this, report "insufficient evidence" and stop
+  min_independent_dates: 30    # date-blocks, not rows — the real power constraint
+  holdout_frac: 0.3            # trailing fraction of the date range held out
+  fdr_alpha: 0.10              # Benjamini-Hochberg false-discovery rate
+  # Newey-West lag count is DERIVED in code (_nw_lags_for_cadence), not
+  # configured: ceil(primary_horizon / cadence actually used to build the
+  # rows) — 1 for the non-overlapping gating dataset, more for exploratory.
+  bootstrap_blocks: 200        # block-bootstrap resamples; block length > primary_horizon
+  permutation_runs: 200        # label-shuffle baseline
+  permutation_seed: 7          # explicit — the one permitted source of randomness
+  cost_bps: 30                 # reuse the backtest round-trip cost assumption
+  benchmark_mode: "equal_weight_universe"  # NOT ^NSEI — see Phase 3's survivorship note

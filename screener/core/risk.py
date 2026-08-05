@@ -45,14 +45,21 @@ def return_correlation(a: pd.Series, b: pd.Series, window: int) -> float:
     return float(joined.corr().iloc[0, 1])
 
 
-def circuit_breaker_status(cfg_risk, closed_returns: list[float]) -> dict:
+def circuit_breaker_status(cfg_risk, closed_returns: list[float],
+                          book: str = "trading") -> dict:
     """Drawdown circuit-breaker: after a losing streak, play smaller.
 
     `closed_returns` = most-recent-first realized returns (%) of closed
     picks. Deterministic function of inputs.
+
+    The core (long-term conviction) book is exempt (plan 11 step 25): a
+    losing streak in the trading book must never block or shrink a core
+    position — the two books run independent rulebooks by design.
     """
-    cb = cfg_risk.get("circuit_breaker")
     out = {"active": False, "multiplier": 1.0, "reason": ""}
+    if book == "core":
+        return out
+    cb = cfg_risk.get("circuit_breaker")
     if cb is None or not bool(cb.enabled) or not closed_returns:
         return out
     recent = closed_returns[: int(cb.lookback_closed_picks)]
@@ -74,6 +81,17 @@ def circuit_breaker_status(cfg_risk, closed_returns: list[float]) -> dict:
     return out
 
 
+def _capital_for_book(cfg_risk, book: str) -> float:
+    """Decision 6 (plan 11 step 25): explicit `core_capital`/`trading_capital`
+    keys split the shared pool. If neither is set, ALL of `capital` counts
+    as the trading book — pre-Phase-3 behaviour, unchanged. `daytrade.capital`
+    is a separate intraday pool and is never read here."""
+    if book == "core":
+        return float(cfg_risk.get("core_capital") or 0.0)
+    trading = cfg_risk.get("trading_capital")
+    return float(trading) if trading is not None else float(cfg_risk.capital)
+
+
 class RiskEngine:
     def __init__(self, cfg: Config):
         self.cfg = cfg.risk_engine
@@ -81,16 +99,20 @@ class RiskEngine:
 
     def build_portfolio(self, candidates: list[dict],
                         histories: dict[str, pd.DataFrame],
-                        closed_returns: list[float] | None = None) -> dict:
+                        closed_returns: list[float] | None = None,
+                        book: str = "trading") -> dict:
         """Select and size a portfolio from ranked candidates.
 
         Enforces sector caps and total position cap; sizes each accepted
         position; flags high correlation between accepted names.
+
+        `book` selects the capital pool (plan 11 step 25) and, for "core",
+        exempts the portfolio from the trading-book circuit breaker.
         """
         max_total = int(self.cfg.max_total_positions)
         max_sector = int(self.cfg.max_per_sector)
-        capital = float(self.cfg.capital)
-        breaker = circuit_breaker_status(self.cfg, closed_returns or [])
+        capital = _capital_for_book(self.cfg, book)
+        breaker = circuit_breaker_status(self.cfg, closed_returns or [], book=book)
         risk_pct = float(self.cfg.risk_per_position_pct) * breaker["multiplier"]
 
         accepted: list[dict] = []

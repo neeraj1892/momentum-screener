@@ -92,3 +92,38 @@ def compose_narrative(
         f"{action['primary_driver']} This changes if: {conditions}."
     )
     return " ".join(parts)
+
+
+def build_why_this_stock(evidence: dict) -> list:
+    """Top-3 weight-sorted evidence contributions, already in plain
+    language (evidence.py::weighted_evidence) — assembly, not new logic."""
+    return list(evidence.get("weighted_evidence", []))[:3]
+
+
+def build_thesis_summary(
+    rating: dict,
+    action: dict,
+    opportunity: dict,
+    risk: dict,
+    health: dict,
+    wave: dict,
+    entry: str,
+    narrative_score: float,
+    stage: int | None,
+) -> dict:
+    """Technical Thesis Summary Card (item 10) — eleven keys, each a
+    reference to a field already computed elsewhere in analyze_narrative.
+    Assembly only; never recomputes anything."""
+    return {
+        "overall_rating": rating["rating"],
+        "recommended_action": action["action"],
+        "opportunity_rating": opportunity.get("opportunity_rating"),
+        "stage": stage,
+        "health": (health or {}).get("stage_health"),
+        "wave_context": (wave.get("primary") or {}).get("label"),
+        "primary_thesis": rating.get("why"),
+        "biggest_risk": risk.get("dominant_risk"),
+        "ideal_entry": entry,
+        "invalidation_level": rating.get("invalidation"),
+        "overall_confidence": narrative_score,
+    }

@@ -261,7 +261,7 @@ def test_arch_ui_never_knows_mathematics():
         re.search(r"from \.\.tqs\.service|from \.\.tqs import", web_code)
         or "tqs.service" in web_code
     )
-    html = (SRC / "web" / "static" / "index.html").read_text()
+    html = (SRC / "web" / "static" / "index.html").read_text(encoding="utf-8")
     for term in ("shrinkage", "PAVA", "information coefficient", "isotonic"):
         assert term.lower() not in html.lower()
 

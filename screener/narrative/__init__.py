@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..indicators.engine import compute_snapshot
+from ..indicators.engine import compute_snapshot, sma
+from ..regime import assess_regime
 from ..stage import _NEUTRAL_HORIZONS, classify_stage
 from .confidence import structural_confidence
 from .confluence import check_consistency
@@ -17,12 +18,15 @@ from .context import NarrativeContext
 from .correction import classify_correction
 from .evidence import build_evidence
 from .history import summarize_history
-from .rating import build_action, build_rating
+from .opportunity import build_opportunity
+from .rating import build_action, build_portfolio_role, build_rating
 from .resample import resample_ohlcv
+from .risk import assess_risk
 from .scenarios import build_scenarios
 from .stage_health import stage_health
+from .timelines import build_timelines
 from .trend import trend_status
-from .compose import compose_narrative
+from .compose import build_thesis_summary, build_why_this_stock, compose_narrative
 from .waves import alternate_wave_label, label_legs, primary_wave_label, wave_read
 from .zigzag import find_zigzag
 
@@ -70,6 +74,75 @@ class NarrativeResult:
     action_calibrated: bool = False
     action_disclaimer: str = ""
     horizons: dict = field(default_factory=dict)
+    risk_category: str = ""
+    risk_components: dict = field(default_factory=dict)
+    risk_components_missing: list = field(default_factory=list)
+    opportunity: dict = field(default_factory=dict)
+    timeframe_views: dict = field(default_factory=dict)
+    timelines: dict = field(default_factory=dict)
+    portfolio_role: str = ""
+    why_this_stock: list = field(default_factory=list)
+    thesis_summary: dict = field(default_factory=dict)
+    calibration: dict = field(default_factory=dict)
+
+
+def _sma150_slope_series(df, cfg):
+    """Per-date SMA-150 slope-pct, mirroring compute_snapshot's scalar
+    formula (indicators/engine.py) but evaluated at every date instead of
+    only the final bar — so label_legs can resolve each historical leg's
+    trend as of that leg's own end date, not today's. Retrieves the same
+    `sma()` the snapshot already uses; not a new indicator."""
+    sma150 = sma(df["close"], 150)
+    lookback = (
+        cfg.stage_analysis.slope_lookback_days if cfg.get("stage_analysis") else 25
+    )
+    prior = sma150.shift(lookback)
+    return (sma150 - prior) / prior * 100
+
+
+def _breakout_cfg(cfg):
+    n = cfg.narrative if cfg.get("narrative") else None
+    return n.breakout if n and n.get("breakout") else None
+
+
+def _breakout_guidance(snapshot: dict, history: dict, cfg) -> dict:
+    """Concrete breakout numbers from fields already in snapshot/history —
+    no new stop model: the stop distance reuses the same 2x-ATR convention
+    already applied in filters/risk.py, and the target reuses this stock's
+    own measured longest_impulse_pct rather than an arbitrary number."""
+    b = _breakout_cfg(cfg)
+    vol_mult = float(cfg.narrative.health.vol_expansion) if cfg.narrative.get("health") else 1.2
+    max_chase_pct = float(b.max_chase_pct) if b else 5.0
+    stop_atr_mult = float(b.stop_atr_mult) if b else 2.0
+    default_target_pct = float(b.default_target_pct) if b else 15.0
+
+    close = snapshot.get("close")
+    high_52w = snapshot.get("high_52w")
+    sma150 = snapshot.get("sma150")
+    atr = snapshot.get("atr")
+    target_pct = history.get("longest_impulse_pct") or default_target_pct
+
+    def _rr(entry, target):
+        if entry is None or atr is None or atr != atr or target is None:
+            return None
+        risk = stop_atr_mult * atr
+        if risk <= 0:
+            return None
+        return round((target - entry) / risk, 2)
+
+    target = close * (1 + target_pct / 100.0) if close is not None else None
+    rr_at_current = _rr(close, target)
+    rr_at_breakout = _rr(high_52w, target)
+
+    return {
+        "breakout_level": high_52w,
+        "required_volume_multiple": vol_mult,
+        "max_chase_pct": max_chase_pct,
+        "pullback_entry_level": sma150,
+        "rr_at_current": rr_at_current,
+        "rr_at_breakout": rr_at_breakout,
+        "description": "sustained trade beyond the 52-week high on rising volume confirms continuation",
+    }
 
 
 def _timeframe_view(df, benchmark, cfg, timeframe: str, trend_direction) -> dict:
@@ -93,8 +166,20 @@ def _timeframe_view(df, benchmark, cfg, timeframe: str, trend_direction) -> dict
 
 
 def analyze_narrative(
-    symbol: str, df, benchmark, snapshot: dict, cfg
+    symbol: str, df, benchmark, snapshot: dict, cfg,
+    long_df=None, long_benchmark=None,
 ) -> NarrativeResult | None:
+    """`long_df`/`long_benchmark` (plan 11 step 29): an OPTIONAL deeper daily
+    history (`data.long_lookback_days`, ~10 years) used ONLY to resample the
+    weekly/monthly timeframe views below. Without them (the default — every
+    ordinary scan call site, unchanged), weekly/monthly stage classification
+    routinely returns None at the live-scan's `data.lookback_days` (~400
+    days: not enough for classify_stage's own 150-bar requirement on its
+    OWN resampled timeframe), and `trend.py` silently falls back to the
+    daily read — every "Long-term Uptrend" label was actually just the
+    daily chart's read wearing a costume. Passing a genuine long history
+    (the `compounders` screen, step 28, does this) makes weekly/monthly
+    stage real."""
     nc = cfg.narrative if cfg.get("narrative") else None
     if nc is None or not bool(nc.enabled):
         return None
@@ -106,8 +191,9 @@ def analyze_narrative(
     if slope is not None and slope == slope:  # not NaN
         trend_direction = "up" if slope > 0 else ("down" if slope < 0 else None)
 
+    slope_series = _sma150_slope_series(df, cfg)
     daily_pivots = find_zigzag(df, float(nc.zigzag_pct))
-    daily_legs = label_legs(daily_pivots, trend_direction)
+    daily_legs = label_legs(daily_pivots, slope_series)
     current_leg = daily_legs[-1] if daily_legs else None
 
     stage_result = classify_stage(df, snapshot, cfg)
@@ -122,11 +208,13 @@ def analyze_narrative(
             "stage": stage_num,
         }
     }
+    src_df = long_df if long_df is not None else df
+    src_benchmark = long_benchmark if long_benchmark is not None else benchmark
     for timeframe in nc.timeframes:
         if timeframe == "daily":
             continue
-        tf_df = resample_ohlcv(df, timeframe)
-        tf_benchmark = resample_ohlcv(benchmark, timeframe)
+        tf_df = resample_ohlcv(src_df, timeframe)
+        tf_benchmark = resample_ohlcv(src_benchmark, timeframe)
         if len(tf_df) < 5:
             continue
         views[timeframe] = _timeframe_view(
@@ -134,12 +222,12 @@ def analyze_narrative(
         )
 
     confluence = check_consistency(views, cfg)
-    trend = trend_status(views, current_leg)
+    trend = trend_status(views, current_leg, snapshot, cfg)
 
     ctx = NarrativeContext(
         stage=stage_num, snapshot=snapshot, leg=current_leg, confluence=confluence
     )
-    evidence = build_evidence(ctx)
+    evidence = build_evidence(ctx, cfg)
     wave_confidence = structural_confidence(
         confluence["confluence_score"], len(daily_legs), int(nc.min_pivots_for_legs)
     )
@@ -169,6 +257,7 @@ def analyze_narrative(
     exit_plan = playbook["exit"] if playbook else "n/a"
     timeline = playbook["timeline"] if playbook else "n/a"
     horizons = playbook["horizons"] if playbook else dict(_NEUTRAL_HORIZONS)
+    timelines = build_timelines(daily_legs, df.index, stage_num, horizons, cfg)
 
     structural_quality = round(min(95.0, max(5.0, wave_confidence * 100)), 1)
     narrative_score = round(
@@ -186,7 +275,26 @@ def analyze_narrative(
         ),
         1,
     )
-    risk_score = round(100 - narrative_score, 1)
+    try:
+        regime = assess_regime(benchmark, cfg)
+    except Exception:
+        regime = None
+    risk = assess_risk(
+        stage_num,
+        snapshot,
+        current_leg,
+        history,
+        health,
+        cfg,
+        regime=regime,
+        symbol=symbol,
+        as_of=as_of,
+    )
+    risk_score = risk["score"]
+    opportunity = build_opportunity(ctx, health, risk, trend, correction, cfg)
+    portfolio_role = build_portfolio_role(
+        stage_num, opportunity["opportunity_rating"], action["extension_pct"], correction, cfg
+    )
 
     narrative_text = compose_narrative(
         symbol,
@@ -203,6 +311,39 @@ def analyze_narrative(
         action,
         snapshot,
     )
+
+    why_this_stock = build_why_this_stock(evidence)
+    thesis_summary = build_thesis_summary(
+        rating,
+        action,
+        opportunity,
+        risk,
+        health,
+        wave,
+        entry,
+        narrative_score,
+        stage_num,
+    )
+
+    from .backtest import resolve_calibration
+
+    artifact = resolve_calibration(cfg)
+    if artifact:
+        calibration = {
+            "per_component": artifact.get("per_component_calibrated", {}),
+            "n_train": artifact.get("n_train"),
+            "horizon": artifact.get("primary_horizon"),
+            "as_of": artifact.get("train_window_end"),
+            "note": "validated on an embargoed holdout; see narrative_backtest.json",
+        }
+    else:
+        calibration = {
+            "per_component": {},
+            "n_train": None,
+            "horizon": None,
+            "as_of": None,
+            "note": "literature prior — not yet backtested",
+        }
 
     return NarrativeResult(
         symbol=symbol,
@@ -228,10 +369,7 @@ def analyze_narrative(
             "sma150": snapshot.get("sma150"),
             "description": rating["invalidation"],
         },
-        confirmation_levels={
-            "high_52w": snapshot.get("high_52w"),
-            "description": "sustained trade beyond the 52-week high confirms continuation",
-        },
+        confirmation_levels=_breakout_guidance(snapshot, history, cfg),
         current_price=current_price,
         as_of=as_of,
         entry=entry,
@@ -252,4 +390,14 @@ def analyze_narrative(
         action_calibrated=action["calibrated"],
         action_disclaimer=action["disclaimer"],
         horizons=horizons,
+        risk_category=risk["category"],
+        risk_components=risk["components"],
+        risk_components_missing=risk["components_missing"],
+        opportunity=opportunity,
+        timeframe_views=views,
+        timelines=timelines,
+        portfolio_role=portfolio_role,
+        why_this_stock=why_this_stock,
+        thesis_summary=thesis_summary,
+        calibration=calibration,
     )

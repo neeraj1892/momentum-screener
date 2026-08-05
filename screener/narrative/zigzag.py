@@ -65,3 +65,12 @@ def find_zigzag(df: pd.DataFrame, pct_threshold: float) -> list[Pivot]:
             Pivot(extreme_date, extreme_price, "high" if direction == "up" else "low")
         )
     return pivots
+
+
+def last_swing_low(df: pd.DataFrame, pct_threshold: float) -> float | None:
+    """Most recent zigzag low pivot (confirmed, or the still-open running
+    low) — structure-based stop placement (plan 11 step 21), used instead
+    of a flat tail(N).min() of closes. None if too little history has
+    formed a pivot yet, so callers should keep their own fallback."""
+    lows = [p.price for p in find_zigzag(df, pct_threshold) if p.kind == "low"]
+    return lows[-1] if lows else None

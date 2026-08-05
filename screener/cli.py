@@ -19,6 +19,31 @@ from .data.yfinance_provider import YFinanceProvider
 from .pipeline import analyze_symbol, run_scan
 
 
+def _universe_asof(cfg, years: float):
+    """Point-in-time universe for a backdated study (plan 11 Phase 5 step
+    36c): the constituent list dated at the START of the study window, if
+    `data/universe_history/` holds one (see `load_constituents_asof`) —
+    otherwise the CURRENT constituent list for the whole window, same as
+    before, with the existing survivorship warning surfaced so the
+    no-PIT-data case is never silently different."""
+    import datetime
+
+    from .data.universe import load_constituents_asof
+
+    as_of = (datetime.date.today() - datetime.timedelta(days=int(years * 365))).isoformat()
+    uni, survivorship_biased = load_constituents_asof(
+        as_of, bool(cfg.universe.refresh_constituents)
+    )
+    if survivorship_biased:
+        print(
+            f"Note: no point-in-time constituent list for {as_of} in "
+            "data/universe_history/; using the CURRENT constituent list for "
+            "the whole backdated window (survivorship bias — see "
+            "survivorship_sensitivity in the report)."
+        )
+    return uni
+
+
 def _provider(cfg, refresh: bool = False):
     # refresh=True sets TTL to 0 so every cached file is considered stale
     # and re-downloaded (fresh files still overwrite the cache for next run).
@@ -46,6 +71,11 @@ def _print_pick(rank: int, c: dict) -> None:
     print(f"  Current price       : Rs {plan['current_price']}")
     print(f"  Buy zone            : Rs {plan['buy_zone'][0]} - {plan['buy_zone'][1]}")
     print(f"  Breakout confirm    : Rs {plan['breakout_confirmation']}")
+    if plan.get("entry_type"):
+        print(f"  Entry trigger       : Rs {plan.get('entry', plan['current_price'])}  "
+              f"({plan['entry_type']})"
+              + ("" if plan.get("already_triggered")
+                 else f"  — cancel if not triggered by {plan.get('trigger_valid_until')}"))
     print(f"  Stop loss           : Rs {plan['stop_loss']}  (risk {plan['risk_pct']}%)")
     print(f"  Target 1 / Target 2 : Rs {plan['target_1']} / {plan['target_2']}")
     print(
@@ -94,9 +124,33 @@ def _print_pick(rank: int, c: dict) -> None:
     print(f"Invalidation: close below Rs {exp['invalidation_level']}")
 
 
+def _auto_populate_earnings_calendar(cfg, path=None) -> None:
+    """Best-effort NSE event-calendar auto-fetch (plan 11 step 33) before
+    a scan reads earnings.csv — merges with, never replaces, any
+    manually-maintained entries. A fetch failure (or the NSE provider
+    being disabled) just leaves whatever calendar already exists; this
+    must never fail the scan it's called from. `path` is injectable for
+    tests; defaults to `earnings.DEFAULT_FILE` (the project-root file)."""
+    if not bool(cfg.get("earnings", {}).get("auto_populate", True)):
+        return
+    try:
+        from .data.providers import build_provider_stack
+        from .earnings import DEFAULT_FILE, auto_populate_earnings_csv
+
+        stack = build_provider_stack(cfg)
+        provider = stack.provider_for("earnings_calendar")
+        if provider is not None:
+            auto_populate_earnings_csv(provider, path=path or DEFAULT_FILE)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "earnings-calendar auto-populate failed", exc_info=True
+        )
+
+
 def cmd_scan(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
+    _auto_populate_earnings_calendar(cfg)
     result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
 
     reg = result.regime
@@ -211,13 +265,31 @@ def cmd_narrative(args) -> int:
             "" if n.get("action_calibrated") else "  (heuristic · not backtested)"
         )
         health = (n.get("stage_health") or {}).get("stage_health", "n/a")
+        pullback_quality = (n.get("stage_health") or {}).get(
+            "pullback_quality", "n/a"
+        )
         conf_pct = round((n.get("wave_confidence") or 0) * 100)
+        _trend = lambda v: "insufficient history" if v == "Unknown" else v
         print(
             f"ACTION: {n.get('action', 'Wait')}{qualifier}   "
-            f"[Long-term {n.get('trend_long')} / Intermediate {n.get('trend_intermediate')} "
-            f"/ Short-term {n.get('trend_short')}]"
+            f"[Long-term {_trend(n.get('trend_long'))} / Intermediate "
+            f"{_trend(n.get('trend_intermediate'))} / Short-term "
+            f"{_trend(n.get('trend_short'))}]"
         )
-        print(f"{n['rating']} | Stage Health {health} | Confidence {conf_pct}%")
+        print(
+            f"{n['rating']} | Stage Health {health} | "
+            f"Pullback Quality {pullback_quality} | Confidence {conf_pct}%"
+        )
+        ts = n.get("thesis_summary") or {}
+        if ts:
+            print(f"Thesis   : {ts.get('primary_thesis', '')}")
+            why_stock = n.get("why_this_stock") or []
+            if why_stock:
+                print("Why this stock: " + "; ".join(why_stock))
+            print(
+                f"Portfolio role: {n.get('portfolio_role', '')}  |  "
+                f"Biggest risk: {ts.get('biggest_risk') or 'n/a'}"
+            )
         wr = n.get("wave_read") or {}
         primary = wr.get("primary") or {}
         alts = wr.get("alternates") or []
@@ -244,6 +316,17 @@ def cmd_narrative(args) -> int:
         )
         print("Bullish evidence: " + ("; ".join(n["bullish_evidence"]) or "none"))
         print("Bearish evidence: " + ("; ".join(n["bearish_evidence"]) or "none"))
+        reducers = (n.get("rating_rationale") or {}).get("confidence_reducers") or []
+        if reducers:
+            print("Confidence reducers: " + "; ".join(reducers))
+        opp = n.get("opportunity") or {}
+        if opp.get("opportunity_rating"):
+            print(
+                f"Current Opportunity: {opp['opportunity_rating']} "
+                f"(score {opp.get('opportunity_score', 0):.0f}, "
+                f"execution {opp.get('execution_quality', 0):.0f}) — "
+                f"what would improve it: {opp.get('what_would_improve', '')}"
+            )
         print("Scenarios:")
         for s in n["scenarios"]:
             print(
@@ -619,7 +702,7 @@ def cmd_calibrate(args) -> int:
     from .calibration import build_calibration, save_calibration
     from .daytrade.backtest import run_daytrade_backtest
 
-    uni = load_constituents(bool(cfg.universe.refresh_constituents))
+    uni = _universe_asof(cfg, float(args.years))
     if args.symbols:
         uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
     lookback = int(args.years * 365) + 400
@@ -657,6 +740,227 @@ def cmd_calibrate(args) -> int:
                 f"  {k:<6} n={v['trades']:<5} win={v['win_rate_pct']}%  "
                 f"expectancy={v['expectancy_pct']}%"
             )
+    return 0
+
+
+def cmd_validate_strategy(args) -> int:
+    """Plan 11 step 23: strategy-agnostic walk-forward validation. Produces
+    an evidence artifact (strategy_validation_<name>.json) with a pass/fail
+    gate — a human still decides whether to flip `strategies.<name>.enabled`
+    in config.yaml; this command only builds the evidence."""
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    # Importing these registers every strategy (STRATEGY_REGISTRY is
+    # populated by import side-effect) regardless of what's been imported
+    # so far in this process — otherwise even a valid name like "swing"
+    # would read as unknown before anything has triggered the registration.
+    from .strategies import (breakout, compounder, intraday,  # noqa: F401
+                             mean_reversion, momentum, swing, trend_following,
+                             value)
+    from .strategies.base import STRATEGY_REGISTRY
+    from .validation import build_validation_artifact, save_validation, validation_path
+
+    if args.name not in STRATEGY_REGISTRY:
+        print(f"Unknown strategy '{args.name}'. Known: {', '.join(sorted(STRATEGY_REGISTRY))}")
+        return 1
+
+    uni = _universe_asof(cfg, float(args.years))
+    if args.symbols:
+        uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
+    lookback = int(args.years * 365) + 400
+
+    print(f"Loading {len(uni)} histories ({args.years}y)...")
+    histories = {}
+    for row in uni.itertuples(index=False):
+        try:
+            histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+        except Exception:
+            continue
+    benchmark = provider.get_benchmark_ohlcv(lookback)
+
+    print(f"Replaying '{args.name}' point-in-time on {len(histories)} symbols...")
+    artifact = build_validation_artifact(histories, benchmark, cfg, args.name)
+    save_validation(artifact, cfg)
+
+    h = artifact["holdout"]
+    print(f"\nWritten to {validation_path(cfg, args.name)}")
+    print(
+        f"Holdout: {artifact['n_holdout_rows']} rows / {h['n_dates']} independent dates  "
+        f"mean {h['mean_ret_pct']}%  t={h['t_stat']}  p={h['p_value']}  "
+        f"bootstrap CI {h['bootstrap_ci_pct']}"
+    )
+    gate = artifact["gate"]
+    print(f"GATE: {'PASSED' if gate['passed'] else 'NOT PASSED'} — {gate['reason']}")
+    if gate["passed"]:
+        print(
+            "Evidence supports enabling this strategy — a human still must "
+            f"flip `strategies.{args.name}.enabled: true` in config.yaml."
+        )
+    return 0
+
+
+def cmd_compounders(args) -> int:
+    """Plan 11 step 28: quality-durability screen for the long-term "core"
+    book. Ranked list with a tranche PLAN (initial + pullback-add +
+    breakout-add), no fixed price target — an honesty label distinguishes
+    this from a backtested trade signal."""
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    from .core.features import FeatureContext, FeatureEngine
+    from .data.providers import build_provider_stack
+    from .regime import compute_sector_rs
+    from .strategies.compounder import CompounderStrategy
+
+    uni = _universe_asof(cfg, float(args.years))
+    if args.symbols:
+        uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
+
+    benchmark = provider.get_benchmark_ohlcv(int(cfg.data.lookback_days))
+    print(f"Loading {len(uni)} histories...")
+    histories, meta = {}, {}
+    for row in uni.itertuples(index=False):
+        try:
+            histories[row.symbol] = provider.get_ohlcv(
+                row.symbol, int(cfg.data.lookback_days)
+            )
+            meta[row.symbol] = (row.name, row.industry)
+        except Exception:
+            continue
+
+    sector_rs = compute_sector_rs(
+        histories, {s: meta[s][1] for s in histories}, benchmark, int(cfg.sector.rs_period)
+    )
+    ctx = FeatureContext(benchmark=benchmark, sector_rs=sector_rs)
+    stack = build_provider_stack(cfg, override_primary=provider)
+    engine = FeatureEngine(stack, cfg)
+    strat = CompounderStrategy(cfg)
+
+    print(f"Screening {len(histories)} symbols for quality/durability...")
+    candidates = []
+    for sym, df in histories.items():
+        name, industry = meta[sym]
+        try:
+            features = engine.compute_symbol(sym, df, ctx, industry=industry)
+            features["name"] = name
+        except Exception:
+            continue
+        res = strat.evaluate(features, ctx=ctx)
+        if res:
+            res["name"] = name
+            candidates.append(res)
+
+    # Step 29: gate the shortlist on a GENUINE weekly Stage 2 classification.
+    # The daily-only stage gate above uses the ordinary scan-depth history
+    # (cfg.data.lookback_days, ~274 sessions) — nowhere near the 150+ WEEKLY
+    # bars classify_stage needs on its own timeframe, so without a deeper
+    # fetch this would silently pass names whose real weekly trend isn't
+    # Stage 2 at all. Only fetched for the (already cheap-gated) shortlist,
+    # not the whole scanned universe — this opt-in deeper fetch is exactly
+    # what data.long_lookback_days exists for (plan 11 step 29).
+    if candidates:
+        from .indicators.engine import compute_snapshot
+        from .narrative import analyze_narrative
+
+        long_days = int(cfg.data.get("long_lookback_days", 2500))
+        print(f"Verifying {len(candidates)} candidate(s) against genuine weekly "
+             "Stage 2 history...")
+        long_benchmark = provider.get_benchmark_ohlcv(long_days)
+        verified = []
+        for c in candidates:
+            sym = c["symbol"]
+            try:
+                long_df = provider.get_ohlcv(sym, long_days)
+                snap = compute_snapshot(histories[sym], benchmark, cfg)
+                result = analyze_narrative(
+                    sym, histories[sym], benchmark, snap, cfg,
+                    long_df=long_df, long_benchmark=long_benchmark,
+                )
+            except Exception:
+                continue
+            weekly_stage = (
+                (result.timeframe_views.get("weekly") or {}).get("stage")
+                if result else None
+            )
+            if weekly_stage == 2:
+                c["weekly_stage_verified"] = True
+                verified.append(c)
+        candidates = verified
+
+    candidates.sort(key=lambda c: c["symbol"])
+
+    bar = "=" * 70
+    print(
+        f"\n{bar}\nCompounders screen — {len(candidates)} qualifying symbol(s) "
+        f"of {len(histories)} scanned\n(heuristic screen, not backtested advice — "
+        f"see plan 11 step 28)\n{bar}"
+    )
+    for c in candidates:
+        plan = c["trade_plan"]
+        print(f"\n{c['symbol']} — {c.get('name', '')}  [{c['industry']}]")
+        print(f"  Current price Rs {plan['current_price']} (as of {plan['as_of']})")
+        print("  Tranche plan:")
+        for t in plan["tranche_plan"]:
+            level = f"Rs {t['level']}" if t["level"] is not None else "n/a"
+            print(f"    - {t['label']:<24}: {level:<12} {t['note']}")
+        print("  Why selected:")
+        for r in c["explanation"]["why_selected"]:
+            print(f"    - {r}")
+    if not candidates:
+        print("No symbol passed every quality-durability gate today.")
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump(candidates, fh, indent=2, default=str)
+        print(f"\nJSON written to {args.json}")
+    return 0
+
+
+def cmd_narrative_backtest(args) -> int:
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    from .narrative.backtest import build_dataset, edge_report, render_report, run_fit_and_gate
+
+    years = args.years if args.years is not None else float(cfg.narrative_backtest.years)
+    uni = _universe_asof(cfg, years)
+    if args.symbols:
+        uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
+    lookback = int(years * 365) + 400
+
+    print(f"Loading {len(uni)} histories ({years}y)...")
+    histories = {}
+    for row in uni.itertuples(index=False):
+        try:
+            histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+        except Exception:
+            continue
+    benchmark = provider.get_benchmark_ohlcv(lookback)
+
+    print(
+        f"Replaying the narrative engine point-in-time on {len(histories)} symbols "
+        "(this can take a while)..."
+    )
+
+    if args.report:
+        rows = build_dataset(histories, benchmark, cfg)
+        print(f"{len(rows)} resolved rows.")
+        report = edge_report(rows, cfg)
+        print()
+        print(render_report(report))
+        return 0
+
+    # Fit/gate consume the non-overlapping gating dataset (sample_every_days),
+    # never the dense exploratory one — see plan 11 Phase 0 step 4.
+    rows = build_dataset(
+        histories, benchmark, cfg,
+        cadence_days=int(cfg.narrative_backtest.sample_every_days),
+    )
+    print(f"{len(rows)} resolved rows (gating cadence).")
+    result = run_fit_and_gate(rows, cfg)
+    if result["written"]:
+        flags = result["artifact"]["per_component_calibrated"]
+        print(f"\nWritten to {cfg.narrative_backtest.file}")
+        print(f"per_component_calibrated: {flags}")
+    else:
+        print(f"\n{result['note']}")
     return 0
 
 
@@ -978,7 +1282,39 @@ def main(argv: list[str] | None = None) -> int:
     cal.add_argument("--symbols", nargs="*")
     cal.set_defaults(func=cmd_calibrate)
 
-    dt = sub.add_parser("daytrade", help="next-day bracket orders (2-5% targets)")
+    vs = sub.add_parser(
+        "validate-strategy",
+        help="strategy-agnostic walk-forward validation (plan 11 step 23); "
+        "writes an evidence artifact, does not enable the strategy",
+    )
+    vs.add_argument("name", help="strategy name, e.g. swing")
+    vs.add_argument("--years", type=float, default=5)
+    vs.add_argument("--symbols", nargs="*")
+    vs.set_defaults(func=cmd_validate_strategy)
+
+    cp = sub.add_parser(
+        "compounders",
+        help="quality-durability screen for the long-term core book (plan 11 step 28)",
+    )
+    cp.add_argument("--years", type=float, default=5)
+    cp.add_argument("--symbols", nargs="*")
+    cp.add_argument("--json", help="write results to JSON file")
+    cp.set_defaults(func=cmd_compounders)
+
+    nb = sub.add_parser(
+        "narrative-backtest",
+        help="point-in-time replay backtest of the Stage + Wave narrative engine (plan 10)",
+    )
+    nb.add_argument(
+        "--years", type=float, default=None, help="history depth in years (default: config narrative_backtest.years)"
+    )
+    nb.add_argument("--symbols", nargs="*")
+    nb.add_argument(
+        "--report", action="store_true", help="read-only edge report over all 9 families; writes nothing"
+    )
+    nb.set_defaults(func=cmd_narrative_backtest)
+
+    dt = sub.add_parser("daytrade", help="next-day bracket orders (2-5%% targets)")
     dt.add_argument("--symbols", nargs="*")
     dt.add_argument("--capital", type=float, help="override trading capital")
     dt.add_argument("--json", help="write setups to JSON")

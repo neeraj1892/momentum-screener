@@ -86,6 +86,17 @@ def test_fundamental_score_good_vs_bad(cfg):
     assert g > 80 and b < 30 and gp and bc
 
 
+def test_low_institutional_holding_scores_below_neutral(cfg):
+    """Regression: institutional_holding's check used fail_zero=False, so
+    it could only score 100 (>=15%) or 50 (neutral) — never fail, a free
+    upward bias regardless of how low the actual holding was."""
+    neutral = float(cfg.fundamentals.missing_field_score)
+    fund = {"institutional_holding": 0.02}
+    score, _pos, concerns = fundamental_score(fund, "Chemicals", cfg)
+    assert score < neutral
+    assert any("institutional holding" in c for c in concerns)
+
+
 def test_fundamental_missing_is_neutral(cfg):
     s, _, _ = fundamental_score({}, "Chemicals", cfg)
     assert s == float(cfg.fundamentals.missing_field_score)
@@ -96,6 +107,18 @@ def test_financials_skip_debt_check(cfg):
     s_fin, _, concerns = fundamental_score(f, "Financial Services", cfg)
     _, _, concerns_nonfin = fundamental_score(f, "Chemicals", cfg)
     assert not concerns and concerns_nonfin
+
+
+def test_bank_industry_uses_sector_relative_roe_threshold(cfg):
+    """Plan 11 step 30: a genuinely threshold-crossing case, not just "it
+    runs" — 13% ROE scores neutral (doesn't clear) the generic 15% bar but
+    scores full marks against the bank-specific 12% bar."""
+    fund = {"roe": 0.13}
+    score_generic, pos_generic, _ = fundamental_score(fund, "Chemicals", cfg)
+    score_bank, pos_bank, _ = fundamental_score(fund, "Financial Services", cfg)
+    assert not any("ROE" in p for p in pos_generic)
+    assert any("ROE 13%" in p for p in pos_bank)
+    assert score_bank > score_generic
 
 
 def test_quarterly_earnings_summary_yoy():
@@ -115,6 +138,24 @@ def test_quarterly_earnings_summary_none_when_no_data():
     assert quarterly_earnings_summary({}) is None
 
 
+def test_quarterly_earnings_summary_labels_qoq_fallback_explicitly(cfg):
+    """Plan 11 step 33: when no true year-ago comparable quarter exists,
+    the QoQ fallback must be labelled "qoq", never silently presented as
+    "yoy" — the prior silent-mislabel bug this replaces."""
+    qf = {
+        # Only two quarters, both within the same year — no true
+        # year-ago (same month, year-1) comparable exists.
+        "Total Revenue": {"2026-06-30": 1100.0, "2026-03-31": 1000.0},
+        "Net Income": {"2026-06-30": 210.0, "2026-03-31": 200.0},
+    }
+    qr = quarterly_earnings_summary(qf)
+    assert qr["revenue_basis"] == "qoq"
+    assert qr["profit_basis"] == "qoq"
+    assert qr["revenue_yoy_pct"] == 10.0
+    assert "prior quarter" in qr["summary"]
+    assert "a year ago" not in qr["summary"]
+
+
 def test_corrected_eps_growth_overrides_when_available():
     fund = {"eps_growth": 0.02, "pe": 18.0}
     qr = {"eps_yoy_pct": 175.0}
@@ -130,6 +171,59 @@ def test_corrected_eps_growth_unchanged_without_quarterly_data():
     assert corrected_eps_growth(fund, {"eps_yoy_pct": None}) is fund
 
 
+def test_earnings_surprise_flags_a_miss_vs_trailing_trend():
+    """Plan 11 step 33: a steady 4-quarter uptrend followed by a sharp
+    drop must read as a large negative surprise vs. the trend
+    extrapolation — a self-referential baseline, not street consensus."""
+    from screener.fundamentals.engine import earnings_surprise
+
+    qf = {
+        "Net Income": {
+            "2025-06-30": 100.0,
+            "2025-09-30": 110.0,
+            "2025-12-31": 120.0,
+            "2026-03-31": 130.0,
+            "2026-06-30": 60.0,  # sharp miss vs. the steady +10/quarter trend
+        }
+    }
+    out = earnings_surprise(qf)
+    assert out is not None
+    assert out["actual"] == 60.0
+    assert out["expected_from_trend"] == pytest.approx(140.0, abs=0.01)
+    assert out["surprise_pct"] < -50
+    assert "self-referential" in out["basis"]
+
+
+def test_earnings_surprise_none_with_thin_history():
+    from screener.fundamentals.engine import earnings_surprise
+
+    assert earnings_surprise(None) is None
+    assert earnings_surprise({"Net Income": {"2026-06-30": 100.0}}) is None
+
+
+def test_price_reaction_measures_1d_and_5d_after_results():
+    from screener.fundamentals.engine import price_reaction
+
+    idx = pd.bdate_range("2026-06-01", periods=20)
+    closes = [100.0] * 10 + [90.0, 88.0, 87.0, 86.0, 85.0] + [85.0] * 5
+    df = pd.DataFrame({"close": closes}, index=idx)
+    results_date = str(idx[10].date())  # the day closes drop to 90
+    out = price_reaction(df, results_date)
+    assert out["reaction_1d_pct"] == pytest.approx((90.0 / 100.0 - 1) * 100, abs=0.01)
+    assert out["reaction_5d_pct"] == pytest.approx((85.0 / 100.0 - 1) * 100, abs=0.01)
+
+
+def test_price_reaction_none_when_date_not_covered():
+    from screener.fundamentals.engine import price_reaction
+
+    idx = pd.bdate_range("2026-06-01", periods=5)
+    df = pd.DataFrame({"close": [100.0] * 5}, index=idx)
+    # date after the last bar in df -> no session to react on
+    assert price_reaction(df, "2030-01-01") is None
+    # date before the first bar in df -> no PRIOR session to measure from
+    assert price_reaction(df, "2020-01-01") is None
+
+
 def test_composite_deterministic_and_ordered(cfg, uptrend, downtrend, benchmark):
     up_snap = compute_snapshot(uptrend, benchmark, cfg)
     down_snap = compute_snapshot(downtrend, benchmark, cfg)
@@ -141,6 +235,51 @@ def test_composite_deterministic_and_ordered(cfg, uptrend, downtrend, benchmark)
     assert 0 <= s1["total"] <= 100
 
 
+def test_composite_score_redistributes_weight_when_fundamentals_unavailable(
+    cfg, uptrend, benchmark
+):
+    """Regression: fund={} (backtest/calibration simulations -- point-in-time
+    fundamentals aren't fetchable from free sources) used to silently plug
+    a constant neutral value in at full configured weight, landing the
+    total on a different scale than a live scan's real-fundamentals score.
+    Its weight must instead redistribute pro-rata to the other components."""
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    fund = {
+        "pe": 18.0, "roe": 0.18, "profit_margin": 0.12,
+        "operating_cash_flow": 1e9, "eps_growth": 0.08, "revenue_growth": 0.07,
+        "debt_to_equity_pct": 30.0, "institutional_holding": 0.25,
+    }
+    with_fund = composite_score(uptrend, snap, fund, "", cfg)
+    without_fund = composite_score(uptrend, snap, {}, "", cfg)
+
+    assert with_fund["fundamentals_available"] is True
+    assert without_fund["fundamentals_available"] is False
+    assert without_fund["weights"]["fundamentals"] == 0.0
+    assert without_fund["factor_contributions"]["fundamentals"] == 0.0
+    assert sum(without_fund["weights"].values()) == pytest.approx(1.0)
+
+    w = cfg.scoring.weights
+    other = ["trend", "momentum", "volume", "relative_strength", "risk"]
+    remaining = sum(float(w[k]) for k in other)
+    for k in other:
+        expected = float(w[k]) + float(w[k]) / remaining * float(w.fundamentals)
+        assert without_fund["weights"][k] == pytest.approx(expected)
+
+
+def test_composite_score_same_scale_across_scan_backtest_calibrate_call_shapes(
+    cfg, uptrend, benchmark
+):
+    """momentum.py (scan), backtest/engine.py, and calibration.py all call
+    composite_score with fund={} whenever fundamentals are unavailable
+    (calibration.py always does, structurally). With fundamentals equally
+    absent, all three call shapes must land on the identical score."""
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    scan_style = composite_score(uptrend, snap, {}, "", cfg, None, None, None)
+    backtest_style = composite_score(uptrend, snap, {}, "", cfg, universe_rs_values=None)
+    calibrate_style = composite_score(uptrend, snap, {}, "", cfg)
+    assert scan_style == backtest_style == calibrate_style
+
+
 def test_trade_plan_geometry(cfg, uptrend, benchmark):
     snap = compute_snapshot(uptrend, benchmark, cfg)
     plan = build_trade_plan(uptrend, snap, cfg)
@@ -150,6 +289,34 @@ def test_trade_plan_geometry(cfg, uptrend, benchmark):
     assert 5.0 <= plan["expected_upside_pct"] <= 10.0
     assert plan["risk_pct"] > 0
     assert plan["buy_zone"][0] < plan["buy_zone"][1]
+
+
+def test_trade_plan_entry_is_buy_stop_trigger_when_not_yet_broken_out(cfg, benchmark):
+    """Plan 11 step 21 acceptance: when price hasn't cleared the breakout
+    level yet, the plan's real entry is a buy-stop AT that level (not
+    today's close), and R:R is computed off the trigger price."""
+    df = make_uptrend(seed=7).copy()
+    high20 = float(df["high"].tail(20).max())
+    new_close = high20 * 0.95
+    df.iloc[-1, df.columns.get_loc("close")] = new_close
+    df.iloc[-1, df.columns.get_loc("low")] = min(float(df["low"].iloc[-1]), new_close)
+    snap = compute_snapshot(df, benchmark, cfg)
+    plan = build_trade_plan(df, snap, cfg)
+
+    assert plan["already_triggered"] is False
+    assert plan["entry"] == plan["breakout_confirmation"]
+    assert "trigger_valid_until" in plan
+    expected_risk_pct = round((plan["entry"] - plan["stop_loss"]) / plan["entry"] * 100, 2)
+    assert plan["risk_pct"] == expected_risk_pct
+    assert plan["risk_pct"] != round((plan["current_price"] - plan["stop_loss"]) / plan["current_price"] * 100, 2)
+
+
+def test_trade_plan_entry_is_immediate_once_already_broken_out(cfg, uptrend, benchmark):
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    plan = build_trade_plan(uptrend, snap, cfg)
+    if snap["close"] >= plan["breakout_confirmation"]:
+        assert plan["already_triggered"] is True
+        assert plan["entry"] == plan["current_price"]
 
 
 def test_confidence_bounds(cfg, uptrend, benchmark):
@@ -225,6 +392,29 @@ def test_volume_score_rewards_high_delivery_over_low(cfg, benchmark):
     assert s_high > s_mid > s_low
     assert any("delivery" in r for r in r_high)
     assert any("delivery" in r for r in r_low)
+
+
+def test_volume_score_rewards_rising_delivery_trend_over_falling(cfg, benchmark):
+    """Plan 11 step 34: delivery % is now a 5d/20d TREND, not just a
+    single day's reading — additive to (not a replacement for) the level
+    check above."""
+    df = make_ohlcv(seed=31)
+    snap = compute_snapshot(df, benchmark, cfg)
+    s_rising, r_rising = volume_score(df, snap, cfg, delivery_trend="rising")
+    s_flat, _ = volume_score(df, snap, cfg, delivery_trend="flat")
+    s_falling, r_falling = volume_score(df, snap, cfg, delivery_trend="falling")
+    assert s_rising > s_flat > s_falling
+    assert any("delivery" in r for r in r_rising)
+    assert any("delivery" in r for r in r_falling)
+
+
+def test_volume_score_delivery_trend_none_is_no_op(cfg, benchmark):
+    df = make_ohlcv(seed=31)
+    snap = compute_snapshot(df, benchmark, cfg)
+    score_omitted, reasons_omitted = volume_score(df, snap, cfg)
+    score_flat, reasons_flat = volume_score(df, snap, cfg, delivery_trend="flat")
+    assert score_omitted == pytest.approx(score_flat)
+    assert reasons_omitted == reasons_flat
 
 
 def test_relative_strength_score_percentile_rank_against_universe(cfg):

@@ -88,6 +88,7 @@ class MomentumStrategy(Strategy):
             features.get("sector_strength"),
             getattr(ctx, "universe_rs_values", None),
             delivery["pct"] if delivery else None,
+            delivery.get("trend") if delivery else None,
         )
 
         # 5. Trade Plan

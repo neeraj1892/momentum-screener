@@ -1,6 +1,7 @@
 from screener.config import load_config
 from screener.indicators.engine import compute_snapshot
 from screener.narrative import NarrativeResult, analyze_narrative
+from screener.narrative.validate import validate_narrative
 from tests.conftest import make_bull_benchmark, make_downtrend, make_uptrend
 
 
@@ -26,6 +27,7 @@ def test_uptrend_produces_a_fully_populated_result():
     assert result.current_price == round(float(df["close"].iloc[-1]), 2)
     assert result.as_of == str(df.index[-1].date())
     assert result.entry and result.exit and result.timeline
+    assert validate_narrative(result) == []
 
 
 def test_downtrend_produces_bearish_rating():
@@ -33,6 +35,7 @@ def test_downtrend_produces_bearish_rating():
     result = _analyze(make_downtrend(), cfg)
     assert result.stage == 4
     assert result.rating in ("Avoid", "High Risk", "Distribution")
+    assert validate_narrative(result) == []
 
 
 def test_short_history_returns_none():

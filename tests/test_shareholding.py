@@ -1,0 +1,45 @@
+"""Plan 11 step 34, decision 5: promoter shareholding/pledge — manual CSV
+only, dormant until provided, same pattern as earnings.py."""
+
+from screener.shareholding import load_shareholding, pledge_veto
+
+
+def test_load_shareholding_empty_when_no_file(tmp_path):
+    assert load_shareholding(tmp_path / "nope.csv") == {}
+
+
+def test_load_shareholding_parses_csv(tmp_path):
+    path = tmp_path / "shareholding.csv"
+    path.write_text(
+        "symbol,promoter_pct,pledged_pct,as_of\n"
+        "RELIANCE,50.3,0.0,2026-06-30\n"
+        "SOMECO,45.0,35.0,2026-06-30\n"
+    )
+    out = load_shareholding(path)
+    assert out["RELIANCE"] == {"promoter_pct": 50.3, "pledged_pct": 0.0, "as_of": "2026-06-30"}
+    assert out["SOMECO"]["pledged_pct"] == 35.0
+
+
+def test_load_shareholding_tolerates_missing_fields(tmp_path):
+    path = tmp_path / "shareholding.csv"
+    path.write_text("symbol,promoter_pct,pledged_pct,as_of\nRELIANCE,,,2026-06-30\n")
+    out = load_shareholding(path)
+    assert out["RELIANCE"]["promoter_pct"] is None
+    assert out["RELIANCE"]["pledged_pct"] is None
+
+
+def test_pledge_veto_fires_above_threshold():
+    row = {"pledged_pct": 35.0}
+    v = pledge_veto(row, threshold_pct=20.0)
+    assert v is not None
+    assert "35%" in v
+    assert "P1" in v
+
+
+def test_pledge_veto_silent_below_threshold():
+    assert pledge_veto({"pledged_pct": 5.0}, threshold_pct=20.0) is None
+
+
+def test_pledge_veto_none_when_no_data():
+    assert pledge_veto(None) is None
+    assert pledge_veto({"pledged_pct": None}) is None
