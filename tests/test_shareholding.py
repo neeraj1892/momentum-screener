@@ -16,8 +16,29 @@ def test_load_shareholding_parses_csv(tmp_path):
         "SOMECO,45.0,35.0,2026-06-30\n"
     )
     out = load_shareholding(path)
-    assert out["RELIANCE"] == {"promoter_pct": 50.3, "pledged_pct": 0.0, "as_of": "2026-06-30"}
+    # legacy 4-column CSV: the screener-enrichment columns default to None
+    assert out["RELIANCE"] == {
+        "promoter_pct": 50.3,
+        "pledged_pct": 0.0,
+        "as_of": "2026-06-30",
+        "inst_pct": None,
+        "inst_pct_prev": None,
+        "roce_trend": None,
+    }
     assert out["SOMECO"]["pledged_pct"] == 35.0
+
+
+def test_load_shareholding_reads_screener_enrichment_columns(tmp_path):
+    """The screener.in scraper writes 3 extra columns; load them through."""
+    path = tmp_path / "shareholding.csv"
+    path.write_text(
+        "symbol,promoter_pct,pledged_pct,as_of,inst_pct,inst_pct_prev,roce_trend\n"
+        "JPPOWER,24.0,73.0,2026-06-30,17.9,23.61,rising\n"
+    )
+    row = load_shareholding(path)["JPPOWER"]
+    assert row["inst_pct"] == 17.9
+    assert row["inst_pct_prev"] == 23.61
+    assert row["roce_trend"] == "rising"
 
 
 def test_load_shareholding_tolerates_excel_bom(tmp_path):
@@ -28,8 +49,9 @@ def test_load_shareholding_tolerates_excel_bom(tmp_path):
     anyone."""
     path = tmp_path / "shareholding.csv"
     path.write_bytes(
-        "symbol,promoter_pct,pledged_pct,as_of\nRELIANCE,50.3,35.0,2026-06-30\n"
-        .encode("utf-8-sig")
+        "symbol,promoter_pct,pledged_pct,as_of\nRELIANCE,50.3,35.0,2026-06-30\n".encode(
+            "utf-8-sig"
+        )
     )
     out = load_shareholding(path)
     assert "RELIANCE" in out

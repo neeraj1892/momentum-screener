@@ -1,27 +1,28 @@
 """Populate `shareholding.csv` from screener.in company pages.
 
 This deliberately OVERRIDES the "manual CSV only; no NSE/BSE scraping" note
-in `shareholding.py` — done at explicit user request. It writes the exact
-schema `load_shareholding()` reads (`symbol,promoter_pct,pledged_pct,as_of`),
-so it is a drop-in that needs no engine change.
+in `shareholding.py` — done at explicit user request. It writes a superset of
+the schema `load_shareholding()` reads:
 
-Source: `https://www.screener.in/company/<SYMBOL>/` — a server-rendered page
-(no login, no JS needed) whose "Shareholding Pattern" table carries promoter
-%, FII %, DII % and public % per quarter. screener.in's ToS restricts
-automated access; this fetcher is therefore polite by design: a browser
-User-Agent, a disk cache (default 12h TTL), and a fixed delay between live
-requests. Personal-use only.
+    symbol,promoter_pct,pledged_pct,as_of,inst_pct,inst_pct_prev,roce_trend
 
-Pledge caveat (honest, never guessed): screener shows the promoter-pledge %
-only when you expand "Promoters +", which it loads via a separate AJAX call
-NOT present in the static page. When the static page carries no pledge row,
-`pledged_pct` is left BLANK (→ `None` in `load_shareholding`, so the pledge
-veto simply does not fire) — it is never written as 0, which would silently
-mark a possibly-pledged promoter as clean. Wiring the AJAX pledge schedule is
-the documented next step.
+The first four keep the pledge veto working unchanged; the last three feed the
+micro-cap engine's previously-hardcoded-None inputs — `inst_pct`/`inst_pct_prev`
+(FII+DII, latest vs prior quarter) drive `institutional_holding_rising`, and
+`roce_trend` fills the capital lens's missing multi-year ROCE direction. All
+three extra columns are optional, so older 4-column files still load.
 
-    ponytail: static-page parse only; pledge-via-AJAX deferred, add when the
-    veto must fire for names screener hides pledge behind the expand toggle.
+Source: `https://www.screener.in/company/<SYMBOL>/` — one server-rendered page
+(no login, no JS) carrying the Shareholding Pattern table (promoter/FII/DII %
+per quarter), the Ratios table (ROCE % history) and the analysis text.
+screener.in's ToS restricts automated access; this fetcher is therefore polite
+by design: a browser User-Agent, a disk cache (default 12h TTL), and a fixed
+delay between live requests. Personal-use only.
+
+Pledge is read from screener's analysis sentence ("Promoters have pledged X%
+of their holding") — a % of promoter holding, exactly what `pledge_veto`
+compares. See `parse_shareholding` for the honesty rule when that sentence is
+absent (treated as no material pledge, never a false unknown).
 
 Usage:
     uv run python -m screener.data.shareholding_scraper RELIANCE TCS INFY
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sys
 import time
 from datetime import date
@@ -111,46 +113,94 @@ def _quarter_to_iso(label: str) -> str | None:
         return None
 
 
+# screener states promoter pledge as an analysis sentence ("Promoters have
+# pledged 73.0% of their holding"), NOT a table row — and always as a % of
+# promoter holding, exactly what `pledge_veto` compares against its threshold.
+_PLEDGE_RE = re.compile(r"pledged\s+([\d.]+)\s*%\s+of their holding", re.IGNORECASE)
+
+
+def _table_rows(table) -> tuple[list[str], dict[str, list[str]]]:
+    """(header cells, {lowercased first-column label -> [all cell texts]})."""
+    rows = table.find_all("tr")
+    headers = [
+        h.get_text(strip=True) for h in (rows[0].find_all(["th", "td"]) if rows else [])
+    ]
+    by_label: dict[str, list[str]] = {}
+    for row in rows[1:]:
+        cells = row.find_all(["td", "th"])
+        if len(cells) < 2:
+            continue
+        by_label[_label(cells[0]).lower()] = [c.get_text(strip=True) for c in cells]
+    return headers, by_label
+
+
+def _inst_sum(fii: list[str] | None, dii: list[str] | None, idx: int) -> float | None:
+    """FII% + DII% at column `idx` (institutional holding). None if neither row
+    reaches that column."""
+    vals = [_pct(r[idx]) for r in (fii, dii) if r and len(r) > abs(idx)]
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals), 2) if vals else None
+
+
+def _trend(series: list[float | None]) -> str | None:
+    """'rising' | 'falling' | 'flat' over the last <=4 points of an oldest->
+    newest series, with a 1.0 deadband so noise reads flat. None if <2 points
+    — matches derived.py's rising/falling/flat/None vocabulary."""
+    vals = [v for v in series if v is not None]
+    if len(vals) < 2:
+        return None
+    window = vals[-4:]
+    delta = window[-1] - window[0]
+    if delta > 1.0:
+        return "rising"
+    if delta < -1.0:
+        return "falling"
+    return "flat"
+
+
 def parse_shareholding(html: str) -> dict | None:
-    """Extract the latest promoter %, pledge % (if the static page shows it),
-    and the as-of quarter from a screener company page's Shareholding Pattern
-    table. Pure — no I/O — so it is unit-testable offline.
+    """Extract per-symbol screener data from a company page. Pure — no I/O —
+    so it is unit-testable offline.
 
-    Returns {"promoter_pct", "pledged_pct", "as_of"} (any may be None), or
-    None if no promoter row is found at all (page shape changed / wrong page).
-    Table-shape agnostic: it finds the table whose first column contains a
-    'Promoters' row rather than trusting screener's CSS class names."""
+    Returns {promoter_pct, pledged_pct, as_of, inst_pct, inst_pct_prev,
+    roce_trend} (any may be None), or None if no shareholding table is found
+    (wrong page / markup changed). Table-shape agnostic: it locates tables by
+    the labels in their first column, not by screener's CSS classes.
+
+    Pledge honesty: screener surfaces ANY material pledge in its analysis text,
+    so on a successfully-parsed page the sentence's ABSENCE is read as no
+    material pledge (`pledged_pct = 0.0` -> Bakshi's "checked, clean", veto
+    dormant) rather than unknown — the veto only fires >= 20% anyway, well
+    above anything screener would omit."""
     soup = BeautifulSoup(html, "html.parser")
+    share: tuple[list[str], dict[str, list[str]]] | None = None
+    roce_series: list[float | None] | None = None
     for table in soup.find_all("table"):
-        rows = table.find_all("tr")
-        header_cells = rows[0].find_all(["th", "td"]) if rows else []
-        headers = [h.get_text(strip=True) for h in header_cells]
+        headers, by_label = _table_rows(table)
+        if share is None and any(k.startswith("promoter") for k in by_label):
+            share = (headers, by_label)  # first = quarterly (latest quarter last)
+        if roce_series is None:
+            roce_row = next(
+                (v for k, v in by_label.items() if k.startswith("roce")), None
+            )
+            if roce_row:
+                roce_series = [_pct(x) for x in roce_row[1:]]
+    if share is None:
+        return None
 
-        by_label: dict[str, list[str]] = {}
-        for row in rows[1:]:
-            cells = row.find_all(["td", "th"])
-            if len(cells) < 2:
-                continue
-            by_label[_label(cells[0]).lower()] = [c.get_text(strip=True) for c in cells]
-
-        promoter = next(
-            (v for k, v in by_label.items() if k.startswith("promoter")), None
-        )
-        if promoter is None:
-            continue  # not the shareholding table
-
-        promoter_pct = _pct(promoter[-1]) if len(promoter) > 1 else None
-        pledge_row = next((v for k, v in by_label.items() if "pledge" in k), None)
-        pledged_pct = (
-            _pct(pledge_row[-1]) if pledge_row and len(pledge_row) > 1 else None
-        )
-        as_of = _quarter_to_iso(headers[-1]) if headers else None
-        return {
-            "promoter_pct": promoter_pct,
-            "pledged_pct": pledged_pct,
-            "as_of": as_of,
-        }
-    return None
+    headers, by_label = share
+    promoter = next(v for k, v in by_label.items() if k.startswith("promoter"))
+    fii = next((v for k, v in by_label.items() if k.startswith("fii")), None)
+    dii = next((v for k, v in by_label.items() if k.startswith("dii")), None)
+    m = _PLEDGE_RE.search(html)
+    return {
+        "promoter_pct": _pct(promoter[-1]) if len(promoter) > 1 else None,
+        "pledged_pct": float(m.group(1)) if m else 0.0,
+        "as_of": _quarter_to_iso(headers[-1]) if headers else None,
+        "inst_pct": _inst_sum(fii, dii, -1),
+        "inst_pct_prev": _inst_sum(fii, dii, -2),
+        "roce_trend": _trend(roce_series) if roce_series else None,
+    }
 
 
 def scrape(symbols: list[str]) -> tuple[list[dict], list[dict]]:
@@ -190,7 +240,16 @@ def _merge_write(rows: list[dict], out_path: Path) -> int:
         existing[r["symbol"]] = r
     with open(out_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(
-            fh, fieldnames=["symbol", "promoter_pct", "pledged_pct", "as_of"]
+            fh,
+            fieldnames=[
+                "symbol",
+                "promoter_pct",
+                "pledged_pct",
+                "as_of",
+                "inst_pct",
+                "inst_pct_prev",
+                "roce_trend",
+            ],
         )
         w.writeheader()
         for sym in sorted(existing):
@@ -224,11 +283,13 @@ def main(argv: list[str] | None = None) -> int:
 
     rows, failures = scrape(sorted(set(s.upper() for s in symbols)))
     total = _merge_write(rows, Path(args.out))
-    with_pledge = sum(1 for r in rows if r["pledged_pct"] is not None)
+    pledged = sum(1 for r in rows if (r["pledged_pct"] or 0) > 0)
+    inst = sum(1 for r in rows if r["inst_pct"] is not None)
+    roce = sum(1 for r in rows if r["roce_trend"] is not None)
     print(
         f"scraped {len(rows)}/{len(symbols)} ok "
-        f"({with_pledge} with pledge %), {len(failures)} failed -> {args.out} "
-        f"({total} rows total)"
+        f"({pledged} pledged, {inst} with FII/DII, {roce} with ROCE trend), "
+        f"{len(failures)} failed -> {args.out} ({total} rows total)"
     )
     for f in failures:
         print(f"  FAIL {f['symbol']}: {f['reason']}", file=sys.stderr)

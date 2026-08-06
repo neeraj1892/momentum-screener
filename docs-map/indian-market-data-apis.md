@@ -36,8 +36,8 @@ Mapped directly to the fields this project needs (see `screener/microcap/engine.
 - **FII / DII flows** — nselib `capital_market.fii_dii_trading_activity()`; `cash_market.nsdl_fpi_investment_activity(trade_date)`
 - **Corporate actions / event calendar** — nselib `capital_market.corporate_actions_for_equity()`, `event_calendar_for_equity()`
 - **Bulk / block deals, short selling** — nselib `capital_market.bulk_deal_data()`, `block_deals_data()`, `short_selling_data()`
-- **Promoter %, institutional holding, ROCE trend, OCF/PAT** (`promoter_pct`, `institutional_holding_rising`, `roce_trend`, `ocf_pat_ratio`) — **screener.in company page** carries all four with full quarterly/yearly history in one server-rendered page. Implemented for promoter % by `screener/data/shareholding_scraper.py`.
-- **Promoter pledge %** (`promoter_pledge_data`) — screener shows it only behind the AJAX "Promoters +" expand (not in the static page); no mapped library exposes it. Sub-gap — see Documentation gaps.
+- **Promoter %, pledge %, institutional trend, ROCE trend** (`promoter_pct`, `promoter_pledge_data`, `institutional_holding_rising`, `roce_trend`) — **all four implemented** by `screener/data/shareholding_scraper.py` from one server-rendered screener.in page → `shareholding.csv` (7-column superset). Pledge comes from screener's analysis sentence ("Promoters have pledged X% of their holding"), NOT the AJAX expand.
+- **OCF/PAT** (`ocf_pat_ratio`) — screener Cash Flows carries CFO/OP history; currently computed live by `derived.py`, screener remains a documented fallback (not yet wired).
 
 ## Concept Index
 - **Access pattern** — All libraries are Python wrappers making HTTP calls to NSE/BSE/niftyindices public endpoints; no API key. NSE endpoints require a browser-like session (cookie warm-up), handled internally by each library — canonical: https://pypi.org/project/nselib/ — referenced by: nselib, nsepython, jugaad-data
@@ -184,7 +184,7 @@ Mapped directly to the fields this project needs (see `screener/microcap/engine.
   - See also: BSE/NSE (screener links out to both per company)
   - Related: `screener/data/shareholding_scraper.py` (this repo's consumer)
 - **Key items (tables, each with multi-year history):**
-  - **Shareholding Pattern** (quarterly + yearly): rows `Promoters`, `FIIs`, `DIIs`, `Government`, `Public`, `No. of Shareholders`. Promoter-pledge % appears only under the AJAX "Promoters +" expand, NOT the static page.
+  - **Shareholding Pattern** (quarterly + yearly): rows `Promoters`, `FIIs`, `DIIs`, `Government`, `Public`, `No. of Shareholders`. Promoter-pledge % is NOT in this table — it appears in the page's analysis text ("Promoters have pledged X% of their holding"), and the per-holder promoter breakdown is at `/api/3/{companyId}/investors/promoters/quarterly/` (JSON).
   - **Ratios**: `ROCE %` per year (e.g. Mar 2015 → Mar 2026), Debtor/Inventory/Payable days, Cash Conversion Cycle, Working Capital Days.
   - **Cash Flows**: `Cash from Operating Activity`, Investing, Financing, `Net Cash Flow`, `Free Cash Flow`, `CFO/OP` % (OCF-to-operating-profit, directly printed).
   - Top summary: Market Cap, Current Price, Stock P/E, Book Value, Dividend Yield, ROCE, ROE, Face Value.
@@ -274,9 +274,10 @@ index_name_list('Broad Market Indices', 'Historical Index Data')      # discover
 - nselib `niftysmallcap250_equity_list` ↔ `indices.constituent_stock_list` — alternative (constituent retrieval)
 
 ## Documentation gaps
-- **Shareholding pattern via libraries — NOT wrapped by any mapped library** (nselib/jugaad-data/nsepython/bsedata). BUT **screener.in company pages cover promoter %, FII %, DII %, public % with full history** (see screener.in section) — now consumed by `screener/data/shareholding_scraper.py` for `promoter_pct`.
-- **Promoter pledge % — remaining sub-gap.** screener shows it only behind the AJAX "Promoters +" expand (a separate `.../schedules/` call), NOT the static page; no library exposes it. Confirmed live: pledged names (IDEA, SUZLON) return no static pledge row. Next step: fetch the screener pledge schedule endpoint. Until then the scraper leaves `pledged_pct` blank (→ None, veto dormant), never 0.
-- **Computed fundamental ratios (ROCE, OCF/PAT) — screener.in provides both with history** (Ratios `ROCE %`, Cash Flows `CFO/OP`). nselib `financial_results_for_equity` returns only filed results, not ratios. Wiring screener ROCE/OCF into the engine (for `roce_trend`, `ocf_pat_ratio`) is a follow-up.
+- **Shareholding pattern via libraries — NOT wrapped by any mapped library** (nselib/jugaad-data/nsepython/bsedata). Filled instead from **screener.in** by `screener/data/shareholding_scraper.py` → `shareholding.csv` (promoter %, pledge %, FII+DII latest/prior, ROCE trend).
+- **Promoter pledge % — RESOLVED.** Not behind AJAX after all: screener states it in its analysis text ("Promoters have pledged X% of their holding"), a % of promoter holding — exactly what `pledge_veto` needs. Confirmed live (JPPOWER 73%, GMRP&UI 60%). Absence on a parsed page ⇒ no material pledge (`0.0`), safe because the veto only fires ≥20%.
+- **Multi-year ROCE trend — RESOLVED** via screener Ratios `ROCE %`; wired into microcap `capital` lens (`engine.py` `roce_trend`).
+- **OCF/PAT via screener (Cash Flows `CFO/OP`)** — still a documented fallback; `derived.py` computes it live today, screener wiring deferred.
 - **bsedata function reference not captured** — PyPI README function table did not index; https://bsedata.readthedocs.io/ returned **HTTP 429** (rate-limited). Deferred.
 - **jugaad-data NSE stock-level functions** (e.g. bhavcopy/stock history helpers) not deep-extracted — https://marketsetup.in/documentation/jugaad-data/nse/ returned **HTTP 404**; functions exist on GitHub README (not fully extracted).
 - **NSE/BSE rate limiting & required session/cookie handling** — behavior known and load-bearing (matches this project's `nse_provider.py` failures) but not formally documented on any page.
@@ -287,7 +288,7 @@ index_name_list('Broad Market Indices', 'Historical Index Data')      # discover
 - **jugaad-data /nse stock functions page** — broken link (HTTP 404) at https://marketsetup.in/documentation/jugaad-data/nse/; retry via GitHub README.
 - **NSE India official portal (nseindia.com)** — no API documentation; JS-rendered + bot-blocked. Endpoints only accessible via the wrappers above.
 - **BSE India official portal (bseindia.com)** — same as NSE; no documented API.
-- **screener.in pledge schedule (AJAX)** — deferred: the `.../schedules/` endpoint behind "Promoters +" that carries pledge % was not reverse-engineered this pass.
+- **screener.in `/api/3/{companyId}/investors/{classification}/{period}/`** — the promoter-breakdown JSON endpoint (individual holders) was mapped but not consumed; pledge came from the static analysis text instead, so this endpoint is unused.
 - **nselib derivatives / debt / utilities modules** — out of scope for this project's data needs (options/OI/debt); feature-listed above, not function-expanded.
 
 ## Notes

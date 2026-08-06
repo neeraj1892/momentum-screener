@@ -190,6 +190,19 @@ MICROCAP_DISCLAIMER = (
 )
 
 
+def _inst_rising(sh_row: dict | None) -> bool | None:
+    """Institutional (FII+DII) holding rising vs the prior quarter, from the
+    screener.in shareholding.csv enrichment. None when the row is absent or
+    either quarter is missing -- never a guessed False (lens_kacholia treats
+    None as a missing input, not a fail)."""
+    if not sh_row:
+        return None
+    now, prev = sh_row.get("inst_pct"), sh_row.get("inst_pct_prev")
+    if now is None or prev is None:
+        return None
+    return now > prev
+
+
 def _microcap_index_rs(fetch_fn, benchmark, lookback_days: int) -> dict:
     """The micro-cap INDEX's own relative strength vs the benchmark, over
     the same (21, 63, 126) window tuple `sector_intelligence.py` uses —
@@ -319,7 +332,9 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
 
     membership = microcap_membership(refresh=refresh)
     regime = assess_regime(benchmark, cfg)
-    index_rs = _microcap_index_rs(provider.get_index_ohlcv, benchmark, int(mc.lookback_days))
+    index_rs = _microcap_index_rs(
+        provider.get_index_ohlcv, benchmark, int(mc.lookback_days)
+    )
 
     survivors: dict[str, dict] = {}
     rejected: list[dict] = []
@@ -334,7 +349,9 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
             continue
         dq = check_ohlcv(df)
         if dq:
-            errors.append({"symbol": sym, "error": "; ".join(dq), "stage": "data_quality"})
+            errors.append(
+                {"symbol": sym, "error": "; ".join(dq), "stage": "data_quality"}
+            )
             continue
         df, stale = _align_to_as_of(df, as_of)
         if stale is not None:
@@ -345,7 +362,12 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
         )
         if not ok:
             rejected.append(
-                {"symbol": sym, "status": "rejected", "stage": "tradability", "reasons": [reason]}
+                {
+                    "symbol": sym,
+                    "status": "rejected",
+                    "stage": "tradability",
+                    "reasons": [reason],
+                }
             )
             continue
         survivors[sym] = {"df": df, "industry": urow.industry}
@@ -362,7 +384,12 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
             continue
         stage_info = _safe(classify_stage, df, snapshot, cfg)
         health = _safe(
-            stage_health, stage_info["stage"] if stage_info else None, snapshot, None, {}, cfg
+            stage_health,
+            stage_info["stage"] if stage_info else None,
+            snapshot,
+            None,
+            {},
+            cfg,
         )
         fund = _safe(provider.get_fundamentals, sym) or {}
         cap_tier = classify_cap_tier(sym, fund.get("market_cap"), membership, cfg)
@@ -413,7 +440,12 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
 
     def _score_symbol(sym: str) -> dict:
         c = cheap[sym]
-        snapshot, stage_info, fund, cap_tier = c["snapshot"], c["stage"], c["fund"], c["cap_tier"]
+        snapshot, stage_info, fund, cap_tier = (
+            c["snapshot"],
+            c["stage"],
+            c["fund"],
+            c["cap_tier"],
+        )
         composite = c["composite"]
 
         # --- deep pass: shortlist-only (recoanalyzer/engine.py:123-128's
@@ -462,7 +494,13 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
         roce_sustained = bool(quality.get("passed")) if quality is not None else None
 
         # --- lens inputs (see lenses.py's own docstrings for exact keys) ---
-        capital_inputs = {"roce": derived.get("roce"), "roce_trend": None}
+        # roce_trend: derived.py::roce is a single point, so the multi-year
+        # direction comes from the screener.in shareholding.csv enrichment
+        # (shareholding_scraper.py) when present; None (missing) otherwise.
+        capital_inputs = {
+            "roce": derived.get("roce"),
+            "roce_trend": (sh_row or {}).get("roce_trend"),
+        }
         liquidity_inputs = {
             "adtv_crore": snapshot.get("adtv_crore"),
             "delivery_pct_trend": delivery_trend,
@@ -494,12 +532,12 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
             "margin_trend": margin_trend.get("margin_trend"),
             "earnings_surprise_pct": (surprise or {}).get("surprise_pct"),
             "institutional_holding_pct": fund.get("institutional_holding"),
-            # No historical institutional-holding series exists from this
-            # provider (a single point-in-time %), so "rising" cannot be
-            # honestly computed -- degrades to None, which lens_kacholia
-            # correctly reports as a missing input (not a silent "not
-            # rising" fail): see lens_kacholia's own gating on this field.
-            "institutional_holding_rising": None,
+            # "rising" from the screener.in shareholding.csv enrichment: FII+DII
+            # this quarter vs last (shareholding_scraper.py's inst_pct /
+            # inst_pct_prev). None (missing) when the CSV lacks this symbol or
+            # either quarter -- lens_kacholia reports that as a missing input,
+            # never a silent "not rising" fail.
+            "institutional_holding_rising": _inst_rising(sh_row),
             "cap_tier": cap_tier.get("tier"),
         }
         bakshi_inputs = {
@@ -597,9 +635,13 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
                 # hclass=="long"); BUY NOW requires both horizons strong, so
                 # today's-price urgency sizes it off the trading book.
                 hclass = "long" if call_result["call"] == "BUY IN PARTS" else "short"
-                size_info = size_for_call(call_result["call"], hclass, current_price, stop, cfg)
+                size_info = size_for_call(
+                    call_result["call"], hclass, current_price, stop, cfg
+                )
 
-        missing = sorted({m for res in lenses_out.values() for m in res.get("missing", [])})
+        missing = sorted(
+            {m for res in lenses_out.values() for m in res.get("missing", [])}
+        )
 
         return {
             "symbol": sym,

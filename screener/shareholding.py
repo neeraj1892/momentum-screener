@@ -16,6 +16,7 @@ attempted here.
 
 No file -> the pledge veto never fires (never guessed).
 """
+
 from __future__ import annotations
 
 import csv
@@ -36,8 +37,11 @@ def _parse_float(raw) -> float | None:
 
 
 def load_shareholding(path: str | Path = DEFAULT_FILE) -> dict[str, dict]:
-    """{SYMBOL: {"promoter_pct":, "pledged_pct":, "as_of":}} from the
-    manual CSV, or {} if the file doesn't exist — dormant, not guessed."""
+    """{SYMBOL: {"promoter_pct":, "pledged_pct":, "as_of":, "inst_pct":,
+    "inst_pct_prev":, "roce_trend":}} from the CSV, or {} if the file doesn't
+    exist — dormant, not guessed. The last three columns are optional (added
+    by the screener.in scraper for the micro-cap engine's institutional-trend
+    and ROCE-trend inputs); a legacy 4-column file leaves them None."""
     p = resolve(path)
     if not p.exists():
         return {}
@@ -51,6 +55,9 @@ def load_shareholding(path: str | Path = DEFAULT_FILE) -> dict[str, dict]:
                 "promoter_pct": _parse_float(row.get("promoter_pct")),
                 "pledged_pct": _parse_float(row.get("pledged_pct")),
                 "as_of": str(row.get("as_of", "")).strip()[:10] or None,
+                "inst_pct": _parse_float(row.get("inst_pct")),
+                "inst_pct_prev": _parse_float(row.get("inst_pct_prev")),
+                "roce_trend": (str(row.get("roce_trend", "")).strip() or None),
             }
     return out
 
