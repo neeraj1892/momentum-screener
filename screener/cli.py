@@ -30,7 +30,9 @@ def _universe_asof(cfg, years: float):
 
     from .data.universe import load_constituents_asof
 
-    as_of = (datetime.date.today() - datetime.timedelta(days=int(years * 365))).isoformat()
+    as_of = (
+        datetime.date.today() - datetime.timedelta(days=int(years * 365))
+    ).isoformat()
     uni, survivorship_biased = load_constituents_asof(
         as_of, bool(cfg.universe.refresh_constituents)
     )
@@ -52,6 +54,7 @@ def _provider(cfg, refresh: bool = False):
         cache_dir=cfg.data.cache_dir,
         cache_ttl_hours=ttl,
         benchmark=cfg.universe.benchmark,
+        deep_lookback_days=int(cfg.data.get("deep_lookback_days", 4200)),
     )
 
 
@@ -105,10 +108,15 @@ def _print_pick(rank: int, c: dict) -> None:
     print(f"  Buy zone            : Rs {plan['buy_zone'][0]} - {plan['buy_zone'][1]}")
     print(f"  Breakout confirm    : Rs {plan['breakout_confirmation']}")
     if plan.get("entry_type"):
-        print(f"  Entry trigger       : Rs {plan.get('entry', plan['current_price'])}  "
-              f"({plan['entry_type']})"
-              + ("" if plan.get("already_triggered")
-                 else f"  — cancel if not triggered by {plan.get('trigger_valid_until')}"))
+        print(
+            f"  Entry trigger       : Rs {plan.get('entry', plan['current_price'])}  "
+            f"({plan['entry_type']})"
+            + (
+                ""
+                if plan.get("already_triggered")
+                else f"  — cancel if not triggered by {plan.get('trigger_valid_until')}"
+            )
+        )
     print(f"  Stop loss           : Rs {plan['stop_loss']}  (risk {plan['risk_pct']}%)")
     print(f"  Target 1 / Target 2 : Rs {plan['target_1']} / {plan['target_2']}")
     print(
@@ -180,6 +188,53 @@ def _auto_populate_earnings_calendar(cfg, path=None) -> None:
         )
 
 
+def _narrative_calibration_is_current(cfg) -> bool:
+    """True when a narrative_backtest artifact exists AND its config_hash still
+    matches the live config — i.e. no recalibration is owed. The single source
+    of the 'is it stale?' decision, shared by `--if-stale` and the scan-time
+    auto-trigger so they can never disagree."""
+    from .core.utils import config_fingerprint
+    from .narrative.backtest import load_narrative_backtest
+
+    art = load_narrative_backtest(cfg)
+    return art is not None and art.get("config_hash") == config_fingerprint(cfg)
+
+
+def _maybe_trigger_narrative_recal(cfg) -> None:
+    """Auto-recalibrate the narrative engine when its artifact is missing or its
+    config_hash is stale. Fire-and-forget: spawns a detached
+    `narrative-backtest --if-stale` so the NEXT scan sees fresh, holdout-gated
+    numbers; never blocks this scan. The staleness check here is cheap (a JSON
+    read + hash compare, no network), so a current calibration spawns nothing.
+    A `.running` marker stops overlapping refits."""
+    nb = cfg.get("narrative_backtest") if hasattr(cfg, "get") else None
+    if not nb:
+        return
+    try:
+        from .narrative.backtest import narrative_backtest_path
+
+        if _narrative_calibration_is_current(cfg):
+            return  # calibration is current
+        if narrative_backtest_path(cfg).with_suffix(".running").exists():
+            return  # a refit is already in flight
+        import subprocess
+
+        subprocess.Popen(
+            [sys.executable, "-m", "screener.cli", "narrative-backtest", "--if-stale"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        print(
+            "  - narrative calibration is stale; recalibration started in the "
+            "background (next scan will use it)"
+        )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "narrative recalibration auto-trigger failed", exc_info=True
+        )
+
+
 def cmd_scan(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
@@ -187,7 +242,10 @@ def cmd_scan(args) -> int:
     from .history import PickHistory
 
     result = run_scan(
-        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        provider,
+        cfg,
+        symbols=args.symbols,
+        regime_override=args.regime,
         closed_returns=PickHistory().closed_returns(),
     )
 
@@ -215,6 +273,7 @@ def cmd_scan(args) -> int:
             "scanned symbols"
         )
     _print_churn(cfg)
+    _maybe_trigger_narrative_recal(cfg)
     picks = result.top_picks(int(cfg.scoring.top_n))
     # persist for the web dashboard + permanent pick history
     try:
@@ -259,7 +318,10 @@ def cmd_stage(args) -> int:
     from .history import PickHistory
 
     result = run_scan(
-        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        provider,
+        cfg,
+        symbols=args.symbols,
+        regime_override=args.regime,
         closed_returns=PickHistory().closed_returns(),
     )
 
@@ -309,21 +371,34 @@ def cmd_narrative(args) -> int:
     from .history import PickHistory
 
     result = run_scan(
-        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        provider,
+        cfg,
+        symbols=args.symbols,
+        regime_override=args.regime,
         closed_returns=PickHistory().closed_returns(),
     )
 
     for symbol, n in result.narrative_index.items():
         print(f"\n{'=' * 70}\n{symbol} — {n['rating']}\n{'=' * 70}")
         print(f"Current price: Rs {n['current_price']} (as of {n['as_of']})")
-        # Decision block first (heuristic qualifier driven by action_calibrated).
-        qualifier = (
-            "" if n.get("action_calibrated") else "  (heuristic · not backtested)"
-        )
+        # Decision block first — honest 3-state calibration qualifier: an
+        # artifact whose `action` gate FAILED is "tested — no edge", not the
+        # misleading "not backtested" (which now means only "never tested").
+        _cal = n.get("calibration") or {}
+        _pc = _cal.get("per_component") or {}
+        if not _pc:
+            qualifier = "  (not backtested)"
+        elif n.get("action_calibrated"):
+            qualifier = "  (backtested ✓)"
+        else:
+            _sp = _cal.get("action_holdout_spread_pct")
+            qualifier = (
+                f"  (tested — no edge, holdout {_sp:+.1f}%)"
+                if isinstance(_sp, (int, float))
+                else "  (tested — no edge)"
+            )
         health = (n.get("stage_health") or {}).get("stage_health", "n/a")
-        pullback_quality = (n.get("stage_health") or {}).get(
-            "pullback_quality", "n/a"
-        )
+        pullback_quality = (n.get("stage_health") or {}).get("pullback_quality", "n/a")
         conf_pct = round((n.get("wave_confidence") or 0) * 100)
         _trend = lambda v: "insufficient history" if v == "Unknown" else v
         print(
@@ -425,7 +500,9 @@ def cmd_analyze(args) -> int:
 
         df = provider.get_ohlcv(args.symbol.upper(), int(cfg.data.lookback_days))
         shareholding_row = load_shareholding().get(args.symbol.upper())
-        vetoes = risk_vetoes(df, res["snapshot"], cfg, shareholding_row=shareholding_row)
+        vetoes = risk_vetoes(
+            df, res["snapshot"], cfg, shareholding_row=shareholding_row
+        )
         if vetoes:
             print("\nNOTE — would be vetoed in a live scan:")
             for v in vetoes:
@@ -812,14 +889,23 @@ def cmd_validate_strategy(args) -> int:
     # populated by import side-effect) regardless of what's been imported
     # so far in this process — otherwise even a valid name like "swing"
     # would read as unknown before anything has triggered the registration.
-    from .strategies import (breakout, compounder, intraday,  # noqa: F401
-                             mean_reversion, momentum, swing, trend_following,
-                             value)
+    from .strategies import (
+        breakout,
+        compounder,
+        intraday,  # noqa: F401
+        mean_reversion,
+        momentum,
+        swing,
+        trend_following,
+        value,
+    )
     from .strategies.base import STRATEGY_REGISTRY
     from .validation import build_validation_artifact, save_validation, validation_path
 
     if args.name not in STRATEGY_REGISTRY:
-        print(f"Unknown strategy '{args.name}'. Known: {', '.join(sorted(STRATEGY_REGISTRY))}")
+        print(
+            f"Unknown strategy '{args.name}'. Known: {', '.join(sorted(STRATEGY_REGISTRY))}"
+        )
         return 1
 
     uni = _universe_asof(cfg, float(args.years))
@@ -866,8 +952,10 @@ def cmd_compounders(args) -> int:
     provider = _provider(cfg, refresh=args.refresh)
     from .strategies.compounder import screen_compounders
 
-    print("Screening for quality/durability (this fetches deep history per "
-          "shortlisted candidate)...")
+    print(
+        "Screening for quality/durability (this fetches deep history per "
+        "shortlisted candidate)..."
+    )
     candidates = screen_compounders(
         provider, cfg, symbols=args.symbols, years=float(args.years)
     )
@@ -902,7 +990,9 @@ def cmd_compounders(args) -> int:
     return 0
 
 
-def _print_microcap_table(label: str, results: list[dict], show_short: bool, show_long: bool) -> None:
+def _print_microcap_table(
+    label: str, results: list[dict], show_short: bool, show_long: bool
+) -> None:
     """One section of `cmd_microcaps`'s output -- called once for the
     "micro" tier and once for the "small" tier (Microcap 250 members
     priced above the ceiling, relabeled by `classify_cap_tier`), never a
@@ -948,8 +1038,10 @@ def cmd_microcaps(args) -> int:
     provider = _provider(cfg, refresh=args.refresh)
     from .microcap.engine import MICROCAP_DISCLAIMER, screen_microcaps
 
-    print("Screening micro-caps (dual-horizon lenses; separate cohort from "
-          "the main scan's universe)...")
+    print(
+        "Screening micro-caps (dual-horizon lenses; separate cohort from "
+        "the main scan's universe)..."
+    )
     report = screen_microcaps(provider, cfg, symbols=args.symbols)
 
     show_short = args.horizon in ("short", "both")
@@ -958,11 +1050,16 @@ def cmd_microcaps(args) -> int:
     bar = "=" * 70
     print(f"\n{bar}\nMicro-cap screen — as of {report['as_of']}\n{bar}")
     _print_microcap_table(
-        "MICRO-CAPS (true micro by market cap)", report["micro"]["results"], show_short, show_long
+        "MICRO-CAPS (true micro by market cap)",
+        report["micro"]["results"],
+        show_short,
+        show_long,
     )
     _print_microcap_table(
         "SMALL-CAPS (Microcap 250 members priced above the ceiling)",
-        report["small"]["results"], show_short, show_long,
+        report["small"]["results"],
+        show_short,
+        show_long,
     )
     if report.get("excluded_other_tier_count"):
         print(
@@ -980,10 +1077,27 @@ def cmd_microcaps(args) -> int:
 
 def cmd_narrative_backtest(args) -> int:
     cfg = load_config(args.config)
-    provider = _provider(cfg, refresh=args.refresh)
-    from .narrative.backtest import build_dataset, edge_report, render_report, run_fit_and_gate
+    from .narrative.backtest import (
+        build_dataset,
+        edge_report,
+        render_report,
+        run_fit_and_gate,
+        narrative_backtest_path,
+    )
 
-    years = args.years if args.years is not None else float(cfg.narrative_backtest.years)
+    # --if-stale (auto-trigger / cron): only pay for the run when the artifact is
+    # missing or its config_hash no longer matches. A current artifact is an
+    # instant no-op — no fetch, no replay. Reversible: same command without the flag.
+    if getattr(args, "if_stale", False) and not args.report:
+        if _narrative_calibration_is_current(cfg):
+            print("Narrative calibration current (config_hash matches) — skipping.")
+            return 0
+
+    provider = _provider(cfg, refresh=args.refresh)
+
+    years = (
+        args.years if args.years is not None else float(cfg.narrative_backtest.years)
+    )
     uni = _universe_asof(cfg, years)
     if args.symbols:
         uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
@@ -1013,12 +1127,23 @@ def cmd_narrative_backtest(args) -> int:
 
     # Fit/gate consume the non-overlapping gating dataset (sample_every_days),
     # never the dense exploratory one — see plan 11 Phase 0 step 4.
-    rows = build_dataset(
-        histories, benchmark, cfg,
-        cadence_days=int(cfg.narrative_backtest.sample_every_days),
-    )
-    print(f"{len(rows)} resolved rows (gating cadence).")
-    result = run_fit_and_gate(rows, cfg)
+    # A `.running` marker lets the scan-time auto-trigger see a refit in flight
+    # and not stampede a second one.
+    # ponytail: marker-file guard, not a real lock — fine for a single-user local
+    # screener; swap in paths.file_lock if this ever runs truly concurrently.
+    running = narrative_backtest_path(cfg).with_suffix(".running")
+    running.write_text("running", encoding="utf-8")
+    try:
+        rows = build_dataset(
+            histories,
+            benchmark,
+            cfg,
+            cadence_days=int(cfg.narrative_backtest.sample_every_days),
+        )
+        print(f"{len(rows)} resolved rows (gating cadence).")
+        result = run_fit_and_gate(rows, cfg)
+    finally:
+        running.unlink(missing_ok=True)
     if result["written"]:
         flags = result["artifact"]["per_component_calibrated"]
         print(f"\nWritten to {cfg.narrative_backtest.file}")
@@ -1385,11 +1510,21 @@ def main(argv: list[str] | None = None) -> int:
         help="point-in-time replay backtest of the Stage + Wave narrative engine (plan 10)",
     )
     nb.add_argument(
-        "--years", type=float, default=None, help="history depth in years (default: config narrative_backtest.years)"
+        "--years",
+        type=float,
+        default=None,
+        help="history depth in years (default: config narrative_backtest.years)",
     )
     nb.add_argument("--symbols", nargs="*")
     nb.add_argument(
-        "--report", action="store_true", help="read-only edge report over all 9 families; writes nothing"
+        "--report",
+        action="store_true",
+        help="read-only edge report over all 9 families; writes nothing",
+    )
+    nb.add_argument(
+        "--if-stale",
+        action="store_true",
+        help="run only if the artifact is missing or its config_hash is stale; else no-op (auto-trigger/cron)",
     )
     nb.set_defaults(func=cmd_narrative_backtest)
 

@@ -16,5 +16,6 @@ watchlist.yaml
 positions.yaml
 shareholding.csv
 narrative_backtest.json
+narrative_backtest.running
 strategy_validation_*.json
 *.patch

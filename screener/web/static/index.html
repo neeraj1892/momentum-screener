@@ -71,6 +71,7 @@
   .narr-action.a-Reduce, .narr-action.a-Avoid { color:#c33; }
   .narr-action.a-Hold, .narr-action.a-Wait { color:var(--text); }
   .heuristic-tag { font-size:10px; font-weight:600; color:var(--dim); background:transparent; border:1px dotted var(--dim); border-radius:6px; padding:1px 5px; margin-left:6px; text-transform:uppercase; letter-spacing:.03em; }
+  .cal-ok { font-size:10px; font-weight:600; color:#0a0; background:transparent; border:1px solid #0a0; border-radius:6px; padding:1px 5px; margin-left:6px; text-transform:uppercase; letter-spacing:.03em; }
   .chips { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 4px; }
   .chip { font-size:12px; padding:2px 9px; border-radius:12px; border:1px solid var(--line); color:var(--dim); }
   .chip .up { color:#0a0; } .chip .down { color:#c33; }
@@ -910,6 +911,53 @@ function onStageSearch(v) { stageSearch = v.trim().toLowerCase(); renderStage();
 function onStageMaturityFilter(v) { stageMaturityFilter = v; renderStage(); }
 function onStageSort(key) { stageSort = { key, dir: stageSort.key===key ? -stageSort.dir : 1 }; renderStage(); }
 
+// Honest 3-state calibration status for the action verb:
+//   • no artifact at scan time      -> "not backtested" (never tested)
+//   • artifact, action gate passed   -> "✓ backtested"   (validated OOS)
+//   • artifact, action gate failed   -> "tested — no edge (holdout X%)"
+// The old binary said "not backtested" for the last case too — misleading,
+// since it WAS tested and simply showed no positive edge.
+function actionCalTag(n) {
+  const cal = n.calibration || {};
+  const pc = cal.per_component || {};
+  const tested = Object.keys(pc).length > 0;
+  if (!tested) return ` <span class="heuristic-tag" title="No out-of-sample holdout backtest has been run for the action verb yet — treat it as a rule-of-thumb setup, not evidence.">not backtested</span>`;
+  if (n.action_calibrated) return ` <span class="cal-ok" title="The action verb cleared an embargoed out-of-sample holdout gate.">✓ backtested</span>`;
+  const sp = cal.action_holdout_spread_pct;
+  const num = (sp != null) ? ` (holdout ${sp >= 0 ? '+' : ''}${fmt(sp)}%)` : '';
+  return ` <span class="heuristic-tag" title="The action verb WAS backtested on an embargoed holdout but showed no positive edge${sp != null ? ` — its Stage-2 constructive-vs-not spread was ${fmt(sp)}%` : ''}. The verb is a rule-of-thumb, not a validated buy/sell signal.">tested — no edge${num}</span>`;
+}
+function stageHealthCalMarker(n) {
+  const pc = (n.calibration || {}).per_component || {};
+  return pc.stage_health ? ' <span class="cal-ok" title="Stage-health metrics cleared the embargoed out-of-sample holdout gate.">✓ backtested</span>' : '';
+}
+
+// Per-stock decision + narrative detail, joined from the narrative_index that
+// arrives in the SAME scan payload (keyed by symbol). The buy/sell/hold verb
+// lives in the narrative engine, not the stage classifier — this surfaces it on
+// the Stage tab. Carries the same honest "not backtested" tag: the action verb
+// did not clear the holdout gate (only stage_health did).
+function stageDecisionCell(sym) {
+  const n = lastNarrativeIndex[sym];
+  if (!n) return '<td class="reasons" title="run a scan with the narrative engine enabled to populate this">—</td>';
+  const cond = (n.action_conditions || []).map(esc).join('; ');
+  return `<td><span class="narr-action a-${esc(n.action || 'Wait')}" title="Change if: ${cond || 'n/a'}">${esc(n.action || 'Wait')}</span>${actionCalTag(n)}</td>`;
+}
+function stageNarrDetail(sym) {
+  const n = lastNarrativeIndex[sym];
+  if (!n) return '';
+  const sh = n.stage_health || {}, opp = n.opportunity || {}, ts = n.thesis_summary || {};
+  const bits = [];
+  if (n.rating) bits.push(`structure ${esc(n.rating)}`);
+  if (sh.stage_health != null) bits.push(`health ${fmt(sh.stage_health)}`);
+  if (opp.opportunity_rating) bits.push(`opportunity ${esc(opp.opportunity_rating)}`);
+  if (n.portfolio_role) bits.push(`role ${esc(n.portfolio_role)}`);
+  if (ts.biggest_risk) bits.push(`biggest risk: ${esc(ts.biggest_risk)}`);
+  const cond = (n.action_conditions || []).map(esc).join('; ');
+  if (!bits.length && !cond) return '';
+  return `<br><span class="reasons"><b>Narrative:</b> ${bits.join(' · ')}${cond ? ` · <b>change if:</b> ${cond}` : ''}${ts.primary_thesis ? `<br><b>Thesis:</b> ${esc(ts.primary_thesis)}` : ''}</span>`;
+}
+
 function renderStage() {
   const buckets = lastStageBuckets || {};
   let h = '';
@@ -933,6 +981,7 @@ function renderStage() {
       <th class="sortable" onclick="onStageSort('current_price')" title="Latest closing price on record for this symbol">Current price ${sortArrow(stageSort,'current_price')}</th>
       <th class="sortable" onclick="onStageSort('sma150')" title="150-session (~30-week) moving average — Weinstein's trend line">150d MA ${sortArrow(stageSort,'sma150')}</th>
       <th class="sortable" onclick="onStageSort('sma150_slope_pct')" title="How much the 150-day average moved over the last ~5 weeks — positive means a rising trend, negative means falling">Slope ${sortArrow(stageSort,'sma150_slope_pct')}</th>
+      <th title="Buy / Hold / Watchlist / Reduce / Avoid / Wait — the decision from the Market Narrative engine (heuristic; the verb itself is not yet backtested). Hover for the condition that would change it.">Call</th>
       <th title="Why this symbol was classified into this stage">Reasons</th>
     </tr>`;
     for (const p of picks) {
@@ -943,7 +992,8 @@ function renderStage() {
         <td title="as of ${p.as_of||''}">₹${fmt(p.current_price)}</td>
         <td>₹${fmt(p.sma150)}</td>
         <td>${p.sma150_slope_pct>=0?'+':''}${fmt(p.sma150_slope_pct)}%</td>
-        <td class="reasons">${(p.reasons||[]).join('; ')}${p.momentum_trade_plan ? `<br>Momentum trade plan: buy ₹${fmt(p.momentum_trade_plan.buy_zone[0])}–${fmt(p.momentum_trade_plan.buy_zone[1])}, stop ₹${fmt(p.momentum_trade_plan.stop_loss)}, targets ₹${fmt(p.momentum_trade_plan.target_1)}/₹${fmt(p.momentum_trade_plan.target_2)}` : ''}
+        ${stageDecisionCell(p.symbol)}
+        <td class="reasons">${(p.reasons||[]).join('; ')}${p.momentum_trade_plan ? `<br>Momentum trade plan: buy ₹${fmt(p.momentum_trade_plan.buy_zone[0])}–${fmt(p.momentum_trade_plan.buy_zone[1])}, stop ₹${fmt(p.momentum_trade_plan.stop_loss)}, targets ₹${fmt(p.momentum_trade_plan.target_1)}/₹${fmt(p.momentum_trade_plan.target_2)}` : ''}${stageNarrDetail(p.symbol)}
           <br><button class="ghost" onclick="watchThis('${p.symbol}',${p.current_price})">watch this</button></td>
       </tr>`;
     }
@@ -1017,8 +1067,7 @@ function renderNarrative() {
     const primary = wr.primary || {};
     const alts = wr.alternates || [];
     const top = (n.scenarios||[]).reduce((a,b)=> (b.probability > (a?a.probability:-1))?b:a, null);
-    const cal = n.action_calibrated;
-    const tag = cal ? '' : `<span class="heuristic-tag" title="${esc(n.action_disclaimer||'')}">heuristic · not backtested</span>`;
+    const tag = actionCalTag(n);
     const cond = (n.action_conditions||[]).map(esc).join('; ');
     const scenarios = (n.scenarios || [])
       .map(s => `<span title="${esc(s.expected_path)} — invalidated by: ${esc(s.invalidation)}">${s.name} (${fmt(s.probability)}%)</span>`).join('; ');
@@ -1049,7 +1098,7 @@ function renderNarrative() {
       </div>
       <div class="narr-grid">
         <span title="${esc(n.rating_rationale && n.rating_rationale.why || '')}"><b>Long-term structure:</b> ${n.rating||''}</span>
-        <span><b>Stage &amp; Health:</b> ${STAGE_LABELS[n.stage]||'Unclassified'}${n.stage_health&&sh.stage_health!=null?` · health ${fmt(sh.stage_health)}`:''}</span>
+        <span><b>Stage &amp; Health:</b> ${STAGE_LABELS[n.stage]||'Unclassified'}${n.stage_health&&sh.stage_health!=null?` · health ${fmt(sh.stage_health)}`:''}${stageHealthCalMarker(n)}</span>
         <span title="${altHover}"><b>Wave leg (heuristic):</b> ${esc(primary.label||n.primary_wave||'')} (${primary.confidence_pct!=null?primary.confidence_pct:'–'}%)</span>
         <span><b>Next scenario:</b> ${top?`${top.name} (${fmt(top.probability)}%)`:'—'}</span>
         <span><b>Entry:</b> ${esc(n.entry||'')}</span>

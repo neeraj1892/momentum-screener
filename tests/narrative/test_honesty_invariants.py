@@ -80,12 +80,23 @@ def test_action_is_always_labelled_uncalibrated(n):
 
 
 def test_cli_and_dashboard_render_the_qualifier():
-    """Both surfaces emit the same 'heuristic · not backtested' tag, driven by
-    action_calibrated — the verb can never render naked."""
+    """Both surfaces tag the action verb with an honest calibration qualifier —
+    it can never render naked. The qualifier is 3-state: 'not backtested' (no
+    artifact — never tested), 'tested — no edge' (artifact exists but the
+    `action` gate failed), or backtested-ok. The old binary 'heuristic · not
+    backtested' is gone by design: it lied when the verb HAD been tested and
+    merely showed no edge (plan 13 relabel)."""
     cli = (ROOT / "screener/cli.py").read_text(encoding="utf-8")
     html = (ROOT / "screener/web/static/index.html").read_text(encoding="utf-8")
-    assert "heuristic · not backtested" in cli
-    assert "heuristic · not backtested" in html
+    # all three honest states are reachable on both surfaces
+    assert "not backtested" in cli and "not backtested" in html
+    assert "tested — no edge" in cli and "tested — no edge" in html
+    # the dashboard routes every action verb through the shared qualifier helper
+    assert "function actionCalTag" in html
+    assert "actionCalTag(n)" in html
+    # the misleading old binary phrasing must never resurface
+    assert "heuristic · not backtested" not in cli
+    assert "heuristic · not backtested" not in html
     # the dashboard renders all three trend chips unconditionally, so a
     # long-up / short-down divergence is always visible, never collapsed
     assert "_chip('Long-term'" in html
@@ -102,7 +113,9 @@ def test_vcp_multi_leg_has_a_production_caller():
     README advertised multi-leg VCP detection that no production path
     reached. Cheap invariant: the detector's name must appear in the
     strategy module that's supposed to use it."""
-    breakout_src = (ROOT / "screener/strategies/breakout.py").read_text(encoding="utf-8")
+    breakout_src = (ROOT / "screener/strategies/breakout.py").read_text(
+        encoding="utf-8"
+    )
     assert "vcp_multi_leg" in breakout_src
 
 

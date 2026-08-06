@@ -124,7 +124,11 @@ def _breakout_guidance(snapshot: dict, history: dict, cfg) -> dict:
     already applied in filters/risk.py, and the target reuses this stock's
     own measured longest_impulse_pct rather than an arbitrary number."""
     b = _breakout_cfg(cfg)
-    vol_mult = float(cfg.narrative.health.vol_expansion) if cfg.narrative.get("health") else 1.2
+    vol_mult = (
+        float(cfg.narrative.health.vol_expansion)
+        if cfg.narrative.get("health")
+        else 1.2
+    )
     max_chase_pct = float(b.max_chase_pct) if b else 5.0
     stop_atr_mult = float(b.stop_atr_mult) if b else 2.0
     default_target_pct = float(b.default_target_pct) if b else 15.0
@@ -179,8 +183,13 @@ def _timeframe_view(df, benchmark, cfg, timeframe: str, trend_direction) -> dict
 
 
 def analyze_narrative(
-    symbol: str, df, benchmark, snapshot: dict, cfg,
-    long_df=None, long_benchmark=None,
+    symbol: str,
+    df,
+    benchmark,
+    snapshot: dict,
+    cfg,
+    long_df=None,
+    long_benchmark=None,
 ) -> NarrativeResult | None:
     """`long_df`/`long_benchmark` (plan 11 step 29): an OPTIONAL deeper daily
     history (`data.long_lookback_days`, ~10 years) used ONLY to resample the
@@ -311,7 +320,11 @@ def analyze_narrative(
     risk_score = risk["score"]
     opportunity = build_opportunity(ctx, health, risk, trend, correction, cfg)
     portfolio_role = build_portfolio_role(
-        stage_num, opportunity["opportunity_rating"], action["extension_pct"], correction, cfg
+        stage_num,
+        opportunity["opportunity_rating"],
+        action["extension_pct"],
+        correction,
+        cfg,
     )
 
     narrative_text = compose_narrative(
@@ -347,11 +360,18 @@ def analyze_narrative(
 
     artifact = resolve_calibration(cfg)
     if artifact:
+        # The action verb's own out-of-sample number, so a surface can say
+        # "tested — no edge (holdout X%)" instead of the misleading "not
+        # backtested" when an artifact exists but `action` failed its gate.
+        _hd = (artifact.get("gate") or {}).get("holdout_diagnostics") or {}
+        _action_spread = (_hd.get("action_within_stage2") or {}).get("mean")
         calibration = {
             "per_component": artifact.get("per_component_calibrated", {}),
             "n_train": artifact.get("n_train"),
+            "n_independent_dates": artifact.get("n_independent_dates"),
             "horizon": artifact.get("primary_horizon"),
             "as_of": artifact.get("train_window_end"),
+            "action_holdout_spread_pct": _action_spread,
             "note": "validated on an embargoed holdout; see narrative_backtest.json",
         }
     else:
