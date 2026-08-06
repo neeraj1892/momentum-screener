@@ -372,7 +372,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             provider = provider_factory(float(cfg.data.cache_ttl_hours))
             candidates = screen_compounders(provider, cfg, symbols=symbols)
             candidates.sort(key=lambda c: c["durability_score"], reverse=True)
-            state.set_compounders(candidates)
+            top_n = (
+                int(cfg.compounders.get("top_n", 10)) if cfg.get("compounders") else 10
+            )
+            state.set_compounders(candidates[:top_n])
         except Exception as exc:
             log.exception("Compounders screen failed")
             state.set_compounders(error=str(exc)[:300])

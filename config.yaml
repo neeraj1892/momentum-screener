@@ -546,6 +546,8 @@ compounders:                     # `screener compounders` quality-durability scr
   min_adtv_crore: 20.0            # same liquidity floor as universe.min_adtv_crore
                                   # (decision 4: the knob to relax later, deliberately)
   min_price: 100.0
+  top_n: 10                       # dashboard shows the top N by durability_score
+                                  # (fewer if fewer clear the strict quality gates)
 
 microcap:                        # `screener microcaps` dual-horizon screen (plan 12) —
                                   # an out-of-band screen, own cohort, NOT a Strategy in
@@ -633,9 +635,10 @@ daytrade:
 backtest:
   rebalance_every_days: 5       # re-scan weekly
   positions: 2
-  target_pct: 8.0
-  stop_pct: 4.0
-  max_holding_days: 30
+  target_pct: 10.0            # swing intent: 10% target in 1-2 months (backtested
+  stop_pct: 6.0               # +11.6% CAGR vs -0.5% for the old tight 8/4/30 —
+  max_holding_days: 45        # a wider stop stops the whipsaw. Survivorship-flattered;
+                              # re-run on the point-in-time universe for honest numbers.
   cost_bps: 30                  # round-trip transaction cost, basis points
   stcg_tax_pct: 20.0            # short-term capital gains tax (India)
   exit_mode: "fixed"            # "fixed" (stop/target/time) or "trail"
