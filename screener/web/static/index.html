@@ -79,6 +79,17 @@
   .thesis-card { font-size:13px; color:var(--text); background:var(--bg); border-radius:8px; padding:8px 10px; margin-bottom:6px; }
   .narr-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px,1fr)); gap:6px 18px; font-size:12px; color:var(--dim); margin-top:6px; }
   .narr-grid b { color:var(--text); }
+  .mc-card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin-bottom:12px; }
+  .mc-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:6px; }
+  .mc-lens { padding:4px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  .mc-lens:last-child { border-bottom:0; }
+  .mc-tier-section { margin-bottom:10px; }
+  .mc-tier-section summary { cursor:pointer; padding:4px 0; }
+  /* A simple fixed-height scroll window so a growing list (Market
+     Narrative, Stage analysis, Compounders, Micro-caps) doesn't keep
+     pushing the whole dashboard's page length down -- the section header
+     stays put, only the list body scrolls. */
+  .scroll-box { max-height:480px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:8px; }
 </style>
 </head>
 <body>
@@ -196,13 +207,21 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
 
 <div id="picks-extra"></div>
 
-<h2 title="Multi-year quality-durability screen for the long-term core book — ROE consistency, clean growth, flat-or-falling leverage, cash-quality of earnings">Compounders</h2>
+<details open><summary><h2 style="display:inline" title="Multi-year quality-durability screen for the long-term core book — ROE consistency, clean growth, flat-or-falling leverage, cash-quality of earnings">Compounders</h2></summary>
 <div class="sub">(heuristic screen, not backtested advice) &middot;
 <button class="ghost" onclick="runCompounders()">Run screen</button>
 <span id="comp-status-badge" class="badge n"></span></div>
-<div id="compounders"></div>
+<div id="compounders" class="scroll-box"></div>
+</details>
 
-<h2 title="Stan Weinstein's 4-stage chart classification, applied to every scanned symbol">Stage analysis</h2>
+<details open><summary><h2 style="display:inline" title="Dual-horizon (short-term trading + long-term investing) screen over the Nifty Microcap 250 -- twelve investor/analytical lenses, resolved into one call per horizon">Micro-cap dual-horizon screen</h2></summary>
+<div class="sub">Separate cohort from the picks above: this screen ranks the Nifty Microcap 250 against itself, not the main scan's Nifty Total Market universe. A name can show up here and be absent from the Momentum picks purely because <code>universe.min_adtv_crore</code> (Rs 20 Cr/day) rejected it there — a different, stricter floor, not a contradiction. &middot;
+<button class="ghost" onclick="runMicrocaps()">Run micro-cap screen</button>
+<span id="mc-status-badge" class="badge n"></span></div>
+<div id="microcaps"></div>
+</details>
+
+<details open><summary><h2 style="display:inline" title="Stan Weinstein's 4-stage chart classification, applied to every scanned symbol">Stage analysis</h2></summary>
 <div class="legend">
   <b>Stages:</b> 1 Basing (forming a base, no trend yet) · 2 Advancing (established uptrend — buy zone) ·
   3 Topping (uptrend stalling — no new buys) · 4 Declining (downtrend — avoid or exit).<br>
@@ -232,9 +251,10 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
     <option value="4C">4C — Late Decline / Capitulation</option>
   </select>
 </div>
-<div id="stage"></div>
+<div id="stage" class="scroll-box"></div>
+</details>
 
-<h2 title="A multi-timeframe technical narrative — stage, wave read, evidence, scenarios, and a decision-support rating for every scanned symbol">Market narrative</h2>
+<details open><summary><h2 style="display:inline" title="A multi-timeframe technical narrative — stage, wave read, evidence, scenarios, and a decision-support rating for every scanned symbol">Market narrative</h2></summary>
 <div class="legend">
   <b>⚠ Honesty note:</b> all scores and the Recommended Action are <b>uncalibrated heuristics — capped at 95, not
   backtested.</b> The 95 cap is cosmetic (it only keeps a false-certain 100/0 off screen); it does not make any
@@ -297,7 +317,8 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
     <option value="sh_pullback_quality">Sort: Pullback Quality</option>
   </select>
 </div>
-<div id="narrative"></div>
+<div id="narrative" class="scroll-box"></div>
+</details>
 
 <details open><summary><h2 style="display:inline">Alerts</h2></summary>
 <div id="alerts"></div>
@@ -534,6 +555,7 @@ async function load() {
   loadScanHistory();
   checkNarrativeBacktestStatus();
   checkCompoundersStatus();
+  checkMicrocapsStatus();
   return s;
 }
 
@@ -1265,6 +1287,129 @@ async function runCompounders() {
   badge.textContent = 'Running…';
   const poll = setInterval(async () => {
     const stillRunning = await checkCompoundersStatus();
+    if (!stillRunning) clearInterval(poll);
+  }, 5000);
+}
+
+// index.html has no CALL_ORDER/CALL_CLASS map of its own -- that eleven-verb
+// ladder + styling contract lives in reco.html/decision.py
+// (test_index_html_css.py's `len(calls) == 11` assertion), and
+// resolve_microcap_call only ever emits a SUBSET of those same verbs (plan
+// 12 Phase 2). So rather than inventing a new verb class here, each emitted
+// verb is mapped onto whichever ALREADY-DEFINED index.html badge class
+// reads closest -- same "map onto an existing class" idiom as HSTAT above.
+const MC_CALL_CLASS = {
+  'BUY NOW': 'BOOK', 'BUY IN PARTS': 'BOOK-HALF', 'WATCH': 'WATCHING',
+  'AVOID': 'EXIT', 'SKIP': 'n',
+};
+
+// Short display labels for the twelve lenses -- the longer plain-English
+// "who/what" explanation for each lives in plain.js's GLOSSARY.lens and is
+// surfaced as a hover title here (visible-on-hover is fine for this; the
+// separate-cohort/NOT-CALIBRATED caveats are the ones the plan requires as
+// always-visible text, not a tooltip).
+const MC_LENS_LABEL = {
+  capital: 'Capital', liquidity: 'Liquidity', market_trend: 'Market trend',
+  index_performance: 'Index performance', stage: 'Stage', technicals: 'Technicals',
+  jhunjhunwala: 'Jhunjhunwala', buffett: 'Buffett', kacholia: 'Kacholia',
+  bakshi: 'Bakshi', greenblatt: 'Greenblatt', cassel: 'Cassel',
+};
+const MC_LENS_ORDER = Object.keys(MC_LENS_LABEL);
+
+function mcLensRow(key, res, labelOverride) {
+  if (!res) return '';
+  const label = labelOverride || MC_LENS_LABEL[key] || key;
+  const reason = (res.reasons && res.reasons[0]) || '';
+  const missing = (res.missing && res.missing.length)
+    ? ` <span class="heuristic-tag">missing: ${esc(res.missing.join(', '))}</span>` : '';
+  return `<div class="mc-lens"><span title="${esc(gloss('lens', key))}"><b>${label}</b></span>: ${res.verdict}${res.score!=null?` (${res.score})`:''} — <span class="reasons">${esc(reason)}</span>${missing}</div>`;
+}
+
+function mcResultCard(r) {
+  const l = r.lenses || {};
+  const cls = MC_CALL_CLASS[r.call] || 'n';
+  const tier = (r.cap_tier && r.cap_tier.tier) || 'unknown';
+  return `<div class="mc-card">
+      <div class="mc-head">
+        <span style="font-size:16px;font-weight:700">${r.symbol}</span>
+        <span class="badge ${cls}">${gloss('call', r.call)}</span>
+        <span class="reasons">cap tier: ${tier} &middot; short ${r.short_score!=null?r.short_score:'n/a'} &middot; long ${r.long_score!=null?r.long_score:'n/a'}</span>
+      </div>
+      <div class="thesis-card"><b>${esc(r.call_headline||'')}</b><br>${esc(r.call_reason||'')}</div>
+      <details>
+        <summary>${MC_LENS_ORDER.length} lenses — details</summary>
+        ${mcLensRow('capital', l.capital)}
+        ${mcLensRow('liquidity', l.liquidity_short, 'Liquidity (short-book)')}
+        ${mcLensRow('liquidity', l.liquidity_long, 'Liquidity (long-book)')}
+        ${MC_LENS_ORDER.filter(k=>k!=='capital'&&k!=='liquidity').map(k => mcLensRow(k, l[k])).join('')}
+      </details>
+    </div>`;
+}
+
+// A Nifty Microcap 250 "member" can legitimately be priced like a
+// small-cap (NSE's index is rank 251-500 by market cap, not an absolute
+// ceiling) -- classify_cap_tier now relabels those by the actual number
+// rather than trusting the index name, so this renders TWO separate
+// sections rather than one mixed list a reader could misread as all
+// being genuine micro-caps.
+function mcSection(title, hint, results) {
+  const body = results.length
+    ? `<div class="scroll-box">${results.map(mcResultCard).join('')}</div>`
+    : '<div class="empty">No symbol reached this shortlist today.</div>';
+  return `<details class="mc-tier-section" open>
+    <summary><b>${esc(title)}</b> <span class="reasons">(${results.length}) — ${esc(hint)}</span></summary>
+    ${body}
+  </details>`;
+}
+
+function renderMicrocaps(report) {
+  const el = $('microcaps');
+  const micro = (report && report.micro && report.micro.results) || [];
+  const small = (report && report.small && report.small.results) || [];
+  if (!micro.length && !small.length) {
+    el.innerHTML = '<div class="empty">No symbol reached either shortlist, or the screen has not been run yet.</div>';
+    return;
+  }
+  let h = `<div class="sub">${esc(report.disclaimer||'')} <span class="badge EXIT" title="Every lens score here is a declared prior, never validated on a holdout.">NOT CALIBRATED</span></div>`;
+  h += mcSection('Micro-caps', 'true micro-cap by market cap', micro);
+  h += mcSection('Small-caps', 'Microcap 250 member priced above the micro-cap ceiling — index name overridden by the actual market cap', small);
+  el.innerHTML = h;
+}
+
+async function checkMicrocapsStatus() {
+  const r = await (await fetch('/api/microcaps/status')).json();
+  const badge = $('mc-status-badge');
+  if (r.running) {
+    badge.style.color = 'var(--amber)';
+    badge.textContent = 'Running… (shortlist gets deep fundamentals fetches — can take a while)';
+  } else if (r.last_result) {
+    const lr = r.last_result;
+    if (lr.error) {
+      badge.style.color = 'var(--red)';
+      badge.textContent = `Failed at ${lr.generated_at}: ${lr.error}`;
+    } else {
+      const rep = lr.report || {};
+      const microN = (rep.micro && rep.micro.results || []).length;
+      const smallN = (rep.small && rep.small.results || []).length;
+      badge.style.color = 'var(--green)';
+      badge.textContent = `Done at ${lr.generated_at} · ${microN} micro-cap(s), ${smallN} small-cap(s) shortlisted`;
+    }
+    renderMicrocaps(lr.report || {});
+  } else {
+    badge.style.color = 'var(--dim)';
+    badge.textContent = 'Not run yet';
+  }
+  return r.running;
+}
+
+async function runMicrocaps() {
+  const r = await (await fetch('/api/microcaps', {method:'POST'})).json();
+  const badge = $('mc-status-badge');
+  if (!r.ok) { badge.style.color = 'var(--amber)'; badge.textContent = r.message; return; }
+  badge.style.color = 'var(--amber)';
+  badge.textContent = 'Running…';
+  const poll = setInterval(async () => {
+    const stillRunning = await checkMicrocapsStatus();
     if (!stillRunning) clearInterval(poll);
   }, 5000);
 }

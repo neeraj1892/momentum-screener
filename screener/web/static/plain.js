@@ -42,6 +42,24 @@ const GLOSSARY = {
     'technical': 'Chart trend',
     'momentum': 'Recent strength',
   },
+  // Plan 12 Phase 4: one plain-English line per micro-cap lens -- who the
+  // investor is (for the six persona lenses) or what's being checked (for
+  // the six analytical lenses), so a hover on the lens name in the
+  // micro-cap panel explains it without a finance-jargon dictionary.
+  lens: {
+    'capital': 'Is the capital already in the business earning its keep? Checks ROCE level and trend.',
+    'liquidity': "Can you actually trade this, or should you size down for it? Checks average daily traded value and delivery-volume trend — the read flips by horizon: a trading risk short-term, a 'size down, don't avoid' note long-term.",
+    'market_trend': 'Is the broad market backdrop supportive of a new trade today? Checks the market trend/volatility regime and breadth (short-horizon only).',
+    'index_performance': "Is the Nifty Microcap 250 index itself beating the market right now? Checks the index's own relative strength vs the benchmark.",
+    'stage': "Is the chart in Weinstein's buy zone? Checks whether the stock is in Stage 2 (Advancing) and how healthy that stage looks.",
+    'technicals': 'Do trend, momentum, volume and relative strength all confirm right now? Reuses the main scan\'s own composite-score components.',
+    'jhunjhunwala': "Rakesh Jhunjhunwala's conviction lens: does a multi-year quality-durability record and valuation discipline support holding through volatility?",
+    'buffett': "Warren Buffett's quality checklist: high return on equity, low debt, cash-backed (not paper) profits, and stable margins.",
+    'kacholia': "Ashish Kacholia's hunting-ground lens: accelerating revenue and margins, an earnings beat, rising institutional interest, and small enough to still be his kind of bet.",
+    'bakshi': "Sanjay Bakshi's torpedo-avoidance-first lens: no promoter pledge red flag, healthy interest cover and net debt, honest (cash-backed) earnings, then quality at a reasonable price.",
+    'greenblatt': "Joel Greenblatt's Magic Formula, as a PROXY (no enterprise-value data here): ranks by capital efficiency (ROCE) and a cheap-earnings stand-in (1/PE).",
+    'cassel': "Ian Cassel's micro-cap-specific lens: real promoter skin in the game, a multi-year revenue uptrend, and treating illiquidity as an edge to size around, not a reason to avoid.",
+  },
 };
 const gloss = (cat, key) => (GLOSSARY[cat] && GLOSSARY[cat][key]) || key;
 const componentLabel = k => GLOSSARY.component[k] || k.replace(/_/g,' ');

@@ -850,3 +850,49 @@ def test_compounders_second_run_while_running_is_rejected(comp_client):
     assert second["ok"] is False
     assert "already running" in second["message"]
     _wait_for_compounders(comp_client)  # drain before the test ends
+
+
+def _wait_for_microcaps(comp_client, timeout_s: float = 15.0) -> dict:
+    import time
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        status = comp_client.get("/api/microcaps/status").json()
+        if not status["running"]:
+            return status
+        time.sleep(0.1)
+    pytest.fail("micro-cap screen did not finish in time")
+
+
+# Real Nifty Microcap 250 symbols from data/microcap250_snapshot.csv (same
+# fixture the Phase-1/3 tests use) -- comp_client's universe.refresh_constituents:
+# False means load_microcap_constituents falls back to that bundled snapshot,
+# so the symbols filter needs something it actually contains.
+_MC_SYMBOLS = "ASKAUTOLTD,AXISCADES"
+
+
+def test_microcaps_runs_via_web_and_stores_result(comp_client):
+    r = comp_client.post(f"/api/microcaps?symbols={_MC_SYMBOLS}").json()
+    assert r["ok"] is True
+
+    status = _wait_for_microcaps(comp_client)
+    lr = status["last_result"]
+    assert lr["error"] is None
+    assert "report" in lr
+    assert "micro" in lr["report"] and "results" in lr["report"]["micro"]
+    assert "small" in lr["report"] and "results" in lr["report"]["small"]
+    assert lr["report"]["calibrated"] is False
+
+    state_out = comp_client.get("/api/state").json()
+    assert state_out["microcaps"] is not None
+    assert state_out["microcaps"]["report"]["micro"] == lr["report"]["micro"]
+    assert state_out["microcaps"]["report"]["small"] == lr["report"]["small"]
+
+
+def test_microcaps_second_run_while_running_is_rejected(comp_client):
+    first = comp_client.post(f"/api/microcaps?symbols={_MC_SYMBOLS}").json()
+    assert first["ok"] is True
+    second = comp_client.post(f"/api/microcaps?symbols={_MC_SYMBOLS}").json()
+    assert second["ok"] is False
+    assert "already running" in second["message"]
+    _wait_for_microcaps(comp_client)  # drain before the test ends

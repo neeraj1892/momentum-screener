@@ -124,6 +124,7 @@ class StateOut(BaseModel):
     enabled_strategies: list[str] = []
     unvalidated_strategies: list[str] = []
     compounders: dict | None = None
+    microcaps: dict | None = None
 
 
 class RecoStateOut(BaseModel):
@@ -228,6 +229,8 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     nb_running = threading.Event()
     compounders_lock = threading.Lock()
     compounders_running = threading.Event()
+    microcaps_lock = threading.Lock()
+    microcaps_running = threading.Event()
     deep_data_lock = threading.Lock()
     deep_data_running = threading.Event()
 
@@ -359,6 +362,24 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             state.set_compounders(error=str(exc)[:300])
         finally:
             compounders_running.clear()
+
+    def run_microcaps_background(symbols: list[str] | None = None) -> None:
+        """Dual-horizon micro-cap screen (plan 12 Phase 4), out of band from
+        the fast scan path for the same reason compounders is: its own
+        cohort (Nifty Microcap 250, not the main scan's Nifty Total Market
+        universe -- plan 12 §0.1) plus shortlist-only deep fetches."""
+        from ..microcap.engine import screen_microcaps
+
+        microcaps_running.set()
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            report = screen_microcaps(provider, cfg, symbols=symbols)
+            state.set_microcaps(report)
+        except Exception as exc:
+            log.exception("Micro-cap screen failed")
+            state.set_microcaps(error=str(exc)[:300])
+        finally:
+            microcaps_running.clear()
 
     def run_strategy_validation(name: str) -> None:
         """One strategy's holdout walk-forward (steps 23/31) plus the
@@ -629,6 +650,22 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     @app.get("/api/compounders/status")
     def api_compounders_status():
         return {"running": compounders_running.is_set(), "last_result": state.snapshot().get("compounders")}
+
+    @app.post("/api/microcaps")
+    def api_microcaps(symbols: str = ""):
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+        with microcaps_lock:
+            if microcaps_running.is_set():
+                return {"ok": False, "message": "a micro-cap screen is already running"}
+            microcaps_running.set()
+        threading.Thread(
+            target=run_microcaps_background, args=(sym_list,), daemon=True
+        ).start()
+        return {"ok": True, "message": "micro-cap screen started"}
+
+    @app.get("/api/microcaps/status")
+    def api_microcaps_status():
+        return {"running": microcaps_running.is_set(), "last_result": state.snapshot().get("microcaps")}
 
     @app.post("/api/scan/reuse", response_model=ScanReuseOut)
     def api_scan_reuse(regime: str = ""):

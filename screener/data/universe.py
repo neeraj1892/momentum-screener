@@ -24,6 +24,20 @@ SNAPSHOT_PATH = (
     / "niftytotalmarket_snapshot.csv"
 )
 
+# Plan 12 Phase 1: NSE's own Microcap 250 list, live-verified 2026-08-06
+# (first-try URL, no fallback variant needed). Now a subset of
+# NSE_UNIVERSE_URL's Nifty Total Market list (verified by set-diff: all 252
+# fetched symbols were already present in data/niftytotalmarket_snapshot.csv)
+# — see screener/microcap/engine.py for the membership-first cap-tier use.
+NSE_MICROCAP250_URL = (
+    "https://archives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
+)
+MICROCAP_SNAPSHOT_PATH = (
+    Path(__file__).resolve().parent.parent.parent
+    / "data"
+    / "microcap250_snapshot.csv"
+)
+
 
 def _enrich_with_financedatabase(df: pd.DataFrame) -> None:
     """Add `sector`/`industry_group` columns in place from FinanceDatabase's
@@ -81,6 +95,46 @@ def load_constituents(refresh: bool = True) -> pd.DataFrame:
             log.warning("NSE constituent fetch failed (%s); using snapshot", exc)
     if df is None:
         df = pd.read_csv(SNAPSHOT_PATH)
+
+    df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
+    df = df.rename(columns={"company_name": "name"})
+    df = df[df["series"].str.strip() == "EQ"]
+    df = df[~df["symbol"].str.upper().str.startswith("DUMMY")]
+    df = df[df["isin_code"].str.startswith("INE", na=False)]
+    result = df[["symbol", "name", "industry"]].reset_index(drop=True)
+    result["sector"] = None
+    result["industry_group"] = None
+    if refresh:
+        _enrich_with_financedatabase(result)
+    return result
+
+
+def load_microcap_constituents(refresh: bool = True) -> pd.DataFrame:
+    """Return DataFrame[symbol, name, industry, sector, industry_group] of
+    the NSE Nifty Microcap 250 — plan 12 Phase 1's membership-first cap-tier
+    basis. Same shape and filters as `load_constituents` (EQ series only,
+    no DUMMY placeholders, ISIN starts with INE), just a different NSE
+    index list and a separate bundled snapshot fallback.
+
+    Do NOT derive this list by diffing `data/nifty500_snapshot.csv` against
+    the Total Market snapshot — that file is orphaned (no code reads it) and
+    would drift silently at the next NSE rebalance.
+    """
+    df = None
+    if refresh:
+        try:
+            import requests
+
+            resp = requests.get(
+                NSE_MICROCAP250_URL, timeout=15, headers={"User-Agent": "Mozilla/5.0"}
+            )
+            resp.raise_for_status()
+            df = pd.read_csv(io.StringIO(resp.text))
+            log.info("Fetched %d microcap constituents from NSE", len(df))
+        except Exception as exc:
+            log.warning("NSE microcap constituent fetch failed (%s); using snapshot", exc)
+    if df is None:
+        df = pd.read_csv(MICROCAP_SNAPSHOT_PATH)
 
     df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
     df = df.rename(columns={"company_name": "name"})

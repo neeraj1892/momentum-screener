@@ -144,6 +144,33 @@ def test_reco_tier1_discloses_thin_data_and_lack_of_calibration_as_text():
     assert "not a measured" in html
 
 
+def test_microcap_panel_states_the_separate_cohort_caveat_as_visible_text():
+    """Plan 12 Phase 4: the Microcap 250 is now a subset of the main scan's
+    Nifty Total Market universe, so the panel must say -- in visible text,
+    not a tooltip -- that this screen's cohort is separate and that a name
+    can be absent from the momentum picks purely because
+    `universe.min_adtv_crore` rejected it there."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "Separate cohort from the picks above" in html
+    assert "universe.min_adtv_crore" in html
+
+
+def test_microcap_call_verbs_map_only_onto_already_defined_badge_classes():
+    """resolve_microcap_call only emits a subset of CALL_ORDER's verbs
+    (plan 12 Phase 2); index.html has no CALL_ORDER/CALL_CLASS map of its
+    own (that lives in reco.html), so MC_CALL_CLASS must map each emitted
+    verb onto a badge class index.html already defines -- never mint a
+    new one."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    defined = _defined_css_classes(html)
+    m = re.search(r"const MC_CALL_CLASS = \{(.*?)\};", html, re.S)
+    assert m, "MC_CALL_CLASS map not found"
+    mapped = dict(re.findall(r"'([^']+)':\s*'([\w-]+)'", m.group(1)))
+    assert set(mapped) == {"BUY NOW", "BUY IN PARTS", "WATCH", "AVOID", "SKIP"}
+    for verb, cls in mapped.items():
+        assert cls in defined, f"MC_CALL_CLASS[{verb!r}] = {cls!r} has no CSS rule"
+
+
 def test_reco_tier1_card_shows_the_headline_not_the_numeric_reason():
     """Tier 1 is the no-jargon surface: the one-line card must render
     `call_headline` (short, number-free) and the full numeric `call_reason`

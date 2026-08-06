@@ -12880,3 +12880,195 @@
 - 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
 
 ---
+
+## 2026-08-06T05:15:35.602Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `positions.yaml`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Recent Commits
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+
+---
+
+## 2026-08-06T05:16:04.506Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `CHANGES_LOG.md`
+- `positions.yaml`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 205db13 Fix dashboard crash on intraday picks with no exit_window
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+
+---
+
+## 2026-08-06T05:16:10.080Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `CHANGES_LOG.md`
+- `positions.yaml`
+- `screener/data/universe.py`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 205db13 Fix dashboard crash on intraday picks with no exit_window
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+
+---
+
+## 2026-08-06T05:16:22.009Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `CHANGES_LOG.md`
+- `positions.yaml`
+- `screener/data/universe.py`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 205db13 Fix dashboard crash on intraday picks with no exit_window
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+
+---
+
+## 2026-08-06T05:16:27.324Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `CHANGES_LOG.md`
+- `positions.yaml`
+- `screener/data/universe.py`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 205db13 Fix dashboard crash on intraday picks with no exit_window
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+
+---
+
+## 2026-08-06T05:16:31.893Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+**Modified:**
+- `.claude/settings.local.json`
+- `CHANGES_LOG.md`
+- `positions.yaml`
+- `screener/data/universe.py`
+**Deleted:**
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 205db13 Fix dashboard crash on intraday picks with no exit_window
+- 735e0d8 Apply strategy + narrative patch chain
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+
+---

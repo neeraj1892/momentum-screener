@@ -902,6 +902,82 @@ def cmd_compounders(args) -> int:
     return 0
 
 
+def _print_microcap_table(label: str, results: list[dict], show_short: bool, show_long: bool) -> None:
+    """One section of `cmd_microcaps`'s output -- called once for the
+    "micro" tier and once for the "small" tier (Microcap 250 members
+    priced above the ceiling, relabeled by `classify_cap_tier`), never a
+    single mixed table, so the two are never confused for one another."""
+    print(f"\n--- {label} ({len(results)} shortlisted) ---")
+    if not results:
+        print("No symbol reached this shortlist today.")
+        return
+    header = f"{'Symbol':<12}{'Cap tier':<14}{'Stage':<7}"
+    if show_short:
+        header += f"{'Short':>7}"
+    if show_long:
+        header += f"{'Long':>7}"
+    header += "  CALL            Headline"
+    print(header)
+    for r in results:
+        cap_tier = r["cap_tier"].get("tier") or "n/a"
+        stage = r["stage"]["stage"] if r["stage"] else "n/a"
+        line = f"{r['symbol']:<12}{cap_tier:<14}{str(stage):<7}"
+        if show_short:
+            short = "n/a" if r["short_score"] is None else r["short_score"]
+            line += f"{short!s:>7}"
+        if show_long:
+            long_ = "n/a" if r["long_score"] is None else r["long_score"]
+            line += f"{long_!s:>7}"
+        line += f"  {r['call']:<15} {r['call_headline']}"
+        print(line)
+
+
+def cmd_microcaps(args) -> int:
+    """Plan 12 Phase 4: dual-horizon micro-cap screen -- its own cohort
+    (the Nifty Microcap 250), NOT the main scan's Nifty Total Market
+    universe (see plan 12 §0.1). `--horizon` only filters which score
+    column(s) print below; the underlying result lists are never filtered.
+
+    Two separate shortlists, printed as two separate sections: "micro"
+    (market cap under `microcap.micro_cap_max_crore`) and "small" (a
+    Microcap 250 member priced above that ceiling -- the index's own name
+    overridden by the actual number, see `classify_cap_tier`). NSE's index
+    routinely includes what most Indian taxonomies would call a small-cap;
+    conflating the two into one list is exactly what this split avoids."""
+    cfg = load_config(args.config)
+    provider = _provider(cfg, refresh=args.refresh)
+    from .microcap.engine import MICROCAP_DISCLAIMER, screen_microcaps
+
+    print("Screening micro-caps (dual-horizon lenses; separate cohort from "
+          "the main scan's universe)...")
+    report = screen_microcaps(provider, cfg, symbols=args.symbols)
+
+    show_short = args.horizon in ("short", "both")
+    show_long = args.horizon in ("long", "both")
+
+    bar = "=" * 70
+    print(f"\n{bar}\nMicro-cap screen — as of {report['as_of']}\n{bar}")
+    _print_microcap_table(
+        "MICRO-CAPS (true micro by market cap)", report["micro"]["results"], show_short, show_long
+    )
+    _print_microcap_table(
+        "SMALL-CAPS (Microcap 250 members priced above the ceiling)",
+        report["small"]["results"], show_short, show_long,
+    )
+    if report.get("excluded_other_tier_count"):
+        print(
+            f"\n{report['excluded_other_tier_count']} tradable symbol(s) excluded from "
+            "both lists (cap tier unknown or above the small-cap ceiling)."
+        )
+    print(f"\n{MICROCAP_DISCLAIMER}")
+
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump(report, fh, indent=2, default=str)
+        print(f"\nJSON written to {args.json}")
+    return 0
+
+
 def cmd_narrative_backtest(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
@@ -1288,6 +1364,21 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--symbols", nargs="*")
     cp.add_argument("--json", help="write results to JSON file")
     cp.set_defaults(func=cmd_compounders)
+
+    mcp = sub.add_parser(
+        "microcaps",
+        help="dual-horizon micro-cap screen -- separate cohort from the "
+        "main scan universe (plan 12)",
+    )
+    mcp.add_argument("--symbols", nargs="*")
+    mcp.add_argument("--json", help="write results to JSON file")
+    mcp.add_argument(
+        "--horizon",
+        choices=["short", "long", "both"],
+        default="both",
+        help="which score column(s) to print -- never filters `results` itself",
+    )
+    mcp.set_defaults(func=cmd_microcaps)
 
     nb = sub.add_parser(
         "narrative-backtest",

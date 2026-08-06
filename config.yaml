@@ -536,6 +536,55 @@ compounders:                     # `screener compounders` quality-durability scr
                                   # (decision 4: the knob to relax later, deliberately)
   min_price: 100.0
 
+microcap:                        # `screener microcaps` dual-horizon screen (plan 12) —
+                                  # an out-of-band screen, own cohort, NOT a Strategy in
+                                  # run_scan (see plans/12-microcap-dual-horizon-lenses.md
+                                  # §0.1). Ships NOT CALIBRATED like reco_analyzer.decision.
+  enabled: true
+  universe_source: "niftymicrocap250"   # see screener/data/universe.py::load_microcap_constituents
+  calibrated: false              # DECLARED JUDGMENT, NOT BACKTESTED — see decision.calibrated
+                                  # above for the convention this copies.
+  # Cap-tier ceiling: a hard filter, not just a fallback. NSE's Microcap 250
+  # is rank 251-500 by market cap across the broader universe, which in
+  # practice includes names well above what most Indian retail/brokerage
+  # taxonomies call "micro-cap" -- confirmed in production use, where the
+  # screen surfaced what read as small-caps despite the index's own name.
+  # micro_cap_max_crore: 1000 was chosen to match the project's original
+  # "true micro-cap" intent; index membership above this ceiling is now
+  # RELABELED to whatever the ceiling says (see classify_cap_tier), not
+  # trusted on the index name alone. AMFI's own semi-annual ranked cutoffs
+  # can be adopted later via these same keys.
+  micro_cap_max_crore: 1000
+  small_cap_max_crore: 20000
+  min_price: 10.0                 # far below universe.min_price (100.0) — micro-caps
+                                  # legitimately trade at low absolute prices
+  min_adtv_crore: 0.5             # deliberately far below universe.min_adtv_crore (20.0);
+                                  # precedent for a deliberately-lower second floor is
+                                  # reco_analyzer.decision.min_adtv_crore (1.0) above
+  max_circuit_days: 3
+  shortlist_size: 25              # deep-fundamentals fetch cap (Phase 3) — shortlist only
+  lookback_days: 400              # same as data.lookback_days
+  short_weights:                  # Phase 2 placeholder — equal weights, lens logic not
+                                  # built yet. Keys are the short-horizon lenses named in
+                                  # plan 12 Phase 2 (market_trend, stage, technicals,
+                                  # index_performance, liquidity).
+    market_trend: 0.2
+    stage: 0.2
+    technicals: 0.2
+    index_performance: 0.2
+    liquidity: 0.2
+  long_weights:                   # Phase 2 placeholder — equal weights, lens logic not
+                                  # built yet. Keys are the long-horizon investor-persona
+                                  # lenses named in plan 12 Phase 2.
+    jhunjhunwala: 0.125
+    buffett: 0.125
+    kacholia: 0.125
+    bakshi: 0.125
+    greenblatt: 0.125
+    cassel: 0.125
+    capital: 0.125
+    liquidity: 0.125
+
 portfolio_tax:                  # per-tranche LTCG/STCG (plan 11 step 27) — replaces
                                   # the flat-STCG-only assumption used elsewhere
                                   # (backtest.stcg_tax_pct); India: LTCG applies

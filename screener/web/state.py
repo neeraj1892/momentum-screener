@@ -268,6 +268,21 @@ class StateStore:
             }
             self._save()
 
+    def set_microcaps(
+        self, report: dict | None = None, error: str | None = None
+    ) -> None:
+        """Last micro-cap screen run (plan 12 Phase 4) -- copies
+        `set_compounders`'s shape. `report` is `screen_microcaps`'s own
+        return dict (already carries `results`/`calibrated`/`disclaimer`
+        etc.), stored whole rather than picked apart here."""
+        with self._lock:
+            self._data["microcaps"] = {
+                "report": report or {},
+                "error": error,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            self._save()
+
     def record_auto_validate_action(
         self, strategy: str, action: str, gate: dict, conditions: dict,
         holdout: dict, reason: str,
