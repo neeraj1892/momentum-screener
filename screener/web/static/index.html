@@ -778,7 +778,7 @@ function renderPicksMode(strategy, picks, containerId) {
       <td>₹${fmt(t.stop_loss)}</td>
       <td>₹${fmt(t.target_1)} / ₹${fmt(t.target_2)}</td>
       <td>${t.expected_upside_pct}%</td><td>${t.reward_risk}</td>
-      <td>${t.exit_window[0]} → ${t.exit_window[1]}${t.earnings_in_window?`<br><span style="color:var(--amber)">⚠ earnings ${t.earnings_in_window}</span>`:''}</td>
+      <td>${t.exit_window ? `${t.exit_window[0]} → ${t.exit_window[1]}` : (t.holding_period_days ? `${t.holding_period_days}d hold` : '—')}${t.earnings_in_window?`<br><span style="color:var(--amber)">⚠ earnings ${t.earnings_in_window}</span>`:''}</td>
       <td>${p.sizing?fmt(p.sizing.qty):'—'}</td>
       <td>₹${p.sizing?fmt(p.sizing.position_value):'—'}</td>
       <td>₹${p.sizing?fmt(p.sizing.capital_at_risk):'—'}</td>
