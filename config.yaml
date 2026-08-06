@@ -262,6 +262,10 @@ data:
                                   # classification needs 150+ WEEKLY bars of its
                                   # own (~3 years of daily data at minimum);
                                   # this default gives comfortable headroom.
+  deep_lookback_days: 4200      # plan 14: shared deep-cache fetch depth (~11.5y),
+                                  # covers the narrative backtest's years*365+400
+                                  # (~4050d); every shallower request slices this
+                                  # one cached fetch instead of fetching its own.
 
 trend:
   ema_fast: 20

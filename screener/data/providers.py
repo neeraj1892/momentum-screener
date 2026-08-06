@@ -23,12 +23,20 @@ log = logging.getLogger(__name__)
 # name -> (declared capabilities, factory or None if not yet implemented)
 PROVIDER_REGISTRY: dict[str, tuple[frozenset, object]] = {
     "yfinance": (
-        frozenset({"eod_prices", "fundamentals_basic", "fundamentals_detailed",
-                  "annual_financials", "sector_indices"}),
+        frozenset(
+            {
+                "eod_prices",
+                "fundamentals_basic",
+                "fundamentals_detailed",
+                "annual_financials",
+                "sector_indices",
+            }
+        ),
         lambda cfg, pcfg: YFinanceProvider(
             cache_dir=cfg.data.cache_dir,
             cache_ttl_hours=float(cfg.data.cache_ttl_hours),
             benchmark=cfg.universe.benchmark,
+            deep_lookback_days=int(cfg.data.get("deep_lookback_days", 4200)),
         ),
     ),
     "nse": (

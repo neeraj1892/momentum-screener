@@ -42,8 +42,13 @@ _FUNDAMENTAL_FIELDS = {
 class YFinanceProvider(MarketDataProvider):
     name = "yfinance"
     capabilities = frozenset(
-        {"eod_prices", "fundamentals_basic", "fundamentals_detailed",
-         "annual_financials", "sector_indices"}
+        {
+            "eod_prices",
+            "fundamentals_basic",
+            "fundamentals_detailed",
+            "annual_financials",
+            "sector_indices",
+        }
     )
 
     def __init__(
@@ -53,6 +58,7 @@ class YFinanceProvider(MarketDataProvider):
         benchmark: str = "^NSEI",
         pause_s: float = 0.0,
         market_close: str = "15:30",
+        deep_lookback_days: int = 4200,
     ):
         self.cache_dir = Path(cache_dir)
         (self.cache_dir / "ohlcv").mkdir(parents=True, exist_ok=True)
@@ -63,6 +69,10 @@ class YFinanceProvider(MarketDataProvider):
         # local wall-clock time the exchange closes; today's bar only counts as
         # a completed session after it (NSE: 15:30 IST)
         self.market_close = market_close
+        # plan 14: every _ohlcv fetch goes at least this deep, once per
+        # ticker/day, so every shallower caller slices the same cached frame
+        # instead of triggering its own fetch.
+        self.deep_lookback_days = deep_lookback_days
 
     # -- prices ------------------------------------------------------------
 
@@ -76,26 +86,36 @@ class YFinanceProvider(MarketDataProvider):
         """Price history up to the last COMPLETED session.
 
         The cache key carries that session's date. Keyed only on
-        ticker+lookback (as it was), two symbols fetched either side of the TTL
-        boundary silently belonged to different trading days, and the window
-        start slid with `datetime.now()` so a refetch returned a
-        different-length series — a scan could mix both and still call itself
-        reproducible. The date in the key makes a day's data immutable once
-        fetched; the TTL is retained as a max-age so a bar captured moments
-        after the close is still refreshed when the exchange finalises it.
+        ticker+date (plan 14 — lookback_days dropped from the key), two
+        symbols fetched either side of the TTL boundary silently belonged to
+        different trading days, and the window start slid with
+        `datetime.now()` so a refetch returned a different-length series — a
+        scan could mix both and still call itself reproducible. The date in
+        the key makes a day's data immutable once fetched; the TTL is
+        retained as a max-age so a bar captured moments after the close is
+        still refreshed when the exchange finalises it.
+
+        Plan 14 (deep-history shared cache): the cache is keyed on
+        ticker+as_of only, always holds at least `deep_lookback_days` of
+        history, and every caller — regardless of its own `lookback_days` —
+        slices the tail it asked for out of that one shared fetch. This is
+        the single chokepoint every price read (momentum scan, compounder,
+        narrative backtest, ...) flows through, so one deep fetch per
+        symbol/day now serves all of them instead of each depth fetching
+        (and caching) its own copy.
         """
         as_of = _last_completed_session(self.market_close)
-        stem = (
-            self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{lookback_days}_{as_of}"
-        )
+        want_start = pd.Timestamp(as_of) - pd.Timedelta(days=lookback_days)
+        stem = self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{as_of}"
         cached = _read_cache(stem, self.cache_ttl)
-        if cached is not None:
-            return cached
+        if cached is not None and len(cached) and cached.index[0] <= want_start:
+            return cached.loc[want_start:]
 
         import yfinance as yf
 
+        deep = max(int(lookback_days), int(self.deep_lookback_days))
         # anchored to the resolved session, not to "now"
-        start = datetime.strptime(as_of, "%Y-%m-%d") - timedelta(days=lookback_days)
+        start = datetime.strptime(as_of, "%Y-%m-%d") - timedelta(days=deep)
         raw = yf.download(
             ticker,
             start=start.strftime("%Y-%m-%d"),
@@ -117,7 +137,7 @@ class YFinanceProvider(MarketDataProvider):
         _write_cache(df, stem)
         if self.pause_s:
             time.sleep(self.pause_s)
-        return df
+        return df.loc[want_start:]
 
     def get_index_ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame:
         """Daily OHLCV for a raw Yahoo ticker (a sector index like
@@ -196,7 +216,6 @@ class YFinanceProvider(MarketDataProvider):
         if self.pause_s:
             time.sleep(self.pause_s)
         return out
-
 
     def get_quarterly_balance_sheet(self, symbol: str) -> dict | None:
         """Quarterly balance-sheet lines (equity, debt, cash, ...), same
@@ -310,7 +329,6 @@ class YFinanceProvider(MarketDataProvider):
             time.sleep(self.pause_s)
         return out
 
-
     # Candidate row labels per metric — yfinance's exact labels have shifted
     # across versions/tickers, so match defensively (same best-effort spirit
     # as `_FUNDAMENTAL_FIELDS` above) rather than assuming one fixed name.
@@ -341,13 +359,20 @@ class YFinanceProvider(MarketDataProvider):
         except Exception:
             fin, bs = None, None
 
-        out: dict = {"revenue": {}, "net_income": {}, "total_equity": {}, "total_debt": {}}
+        out: dict = {
+            "revenue": {},
+            "net_income": {},
+            "total_equity": {},
+            "total_debt": {},
+        }
 
         def _extract(df, candidates: list[str], dest: dict) -> None:
             if df is None or df.empty:
                 return
             for cand in candidates:
-                matches = [r for r in df.index if str(r).strip().lower() == cand.lower()]
+                matches = [
+                    r for r in df.index if str(r).strip().lower() == cand.lower()
+                ]
                 if not matches:
                     continue
                 for col, val in df.loc[matches[0]].items():
@@ -370,7 +395,9 @@ class YFinanceProvider(MarketDataProvider):
         return out if out["years"] else None
 
 
-def _last_completed_session(market_close: str = "15:30", now: datetime | None = None) -> str:
+def _last_completed_session(
+    market_close: str = "15:30", now: datetime | None = None
+) -> str:
     """`YYYY-MM-DD` of the most recent session that has finished.
 
     Weekends roll back to Friday; before the close, back to the previous

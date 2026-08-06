@@ -111,7 +111,10 @@ def test_rs_cohort_composition_moves_every_symbols_score():
     from screener.indicators.engine import compute_snapshot
 
     snaps = {
-        f"S{s}": (df := make_uptrend(days=400, seed=s), compute_snapshot(df, bench, cfg))
+        f"S{s}": (
+            df := make_uptrend(days=400, seed=s),
+            compute_snapshot(df, bench, cfg),
+        )
         for s in range(1, 21)
     }
     periods = list(cfg.momentum.rs_periods)
@@ -271,18 +274,39 @@ def test_churn_diff_attributes_a_swap_to_component_deltas():
         "as_of": "2026-07-30",
         "rs_cohort_size": 100,
         "candidates": [
-            {"symbol": "AAA", "mode": "momentum", "confidence": 70,
-             "score": {"total": 80.0, "components": {"trend": 80.0, "momentum": 60.0}}},
-            {"symbol": "BBB", "mode": "momentum", "confidence": 70,
-             "score": {"total": 70.0, "components": {"trend": 70.0, "momentum": 50.0}}},
+            {
+                "symbol": "AAA",
+                "mode": "momentum",
+                "confidence": 70,
+                "score": {
+                    "total": 80.0,
+                    "components": {"trend": 80.0, "momentum": 60.0},
+                },
+            },
+            {
+                "symbol": "BBB",
+                "mode": "momentum",
+                "confidence": 70,
+                "score": {
+                    "total": 70.0,
+                    "components": {"trend": 70.0, "momentum": 50.0},
+                },
+            },
         ],
     }
     after = {
         "as_of": "2026-07-31",
         "rs_cohort_size": 100,
         "candidates": [
-            {"symbol": "BBB", "mode": "momentum", "confidence": 70,
-             "score": {"total": 85.0, "components": {"trend": 70.0, "momentum": 90.0}}},
+            {
+                "symbol": "BBB",
+                "mode": "momentum",
+                "confidence": 70,
+                "score": {
+                    "total": 85.0,
+                    "components": {"trend": 70.0, "momentum": 90.0},
+                },
+            },
         ],
     }
     diff = diff_scans(before, after, top_n=1)
@@ -290,7 +314,10 @@ def test_churn_diff_attributes_a_swap_to_component_deltas():
     assert entered["symbol"] == "BBB"
     assert entered["was_scored_before"] is True
     assert entered["component_deltas"][0] == {
-        "component": "momentum", "before": 50.0, "after": 90.0, "delta": 40.0,
+        "component": "momentum",
+        "before": 50.0,
+        "after": 90.0,
+        "delta": 40.0,
     }
 
 
@@ -335,9 +362,7 @@ def test_price_cache_key_carries_the_session_date(tmp_path, monkeypatch):
         @staticmethod
         def download(ticker, **kwargs):
             calls.append(ticker)
-            return frame.rename(
-                columns={c: c.capitalize() for c in frame.columns}
-            )
+            return frame.rename(columns={c: c.capitalize() for c in frame.columns})
 
     monkeypatch.setitem(__import__("sys").modules, "yfinance", _FakeYF)
     provider = mod.YFinanceProvider(cache_dir=tmp_path)
@@ -349,13 +374,13 @@ def test_price_cache_key_carries_the_session_date(tmp_path, monkeypatch):
     provider.get_ohlcv("RELIANCE", 400)
     assert len(calls) == 1
 
-    # different lookback windows must not share a cache file: `_safe` keeps
-    # '.', so `with_suffix` used to collapse `RELIANCE.NS_400_<date>` to
-    # `RELIANCE.parquet`, making the 400-day scan fetch and the ~2500-day
-    # long-history fetch overwrite each other
+    # plan 14: lookback is no longer in the cache key — a deeper request now
+    # shares (refetches into) the SAME ticker+as_of file instead of getting
+    # its own; the fixed-frame fake here doesn't cover 2500 days, so this
+    # still refetches, but into one file, not two.
     provider.get_ohlcv("RELIANCE", 2500)
     assert len(calls) == 2
-    assert len([p for p in (tmp_path / "ohlcv").iterdir()]) == 2
+    assert len([p for p in (tmp_path / "ohlcv").iterdir()]) == 1
 
 
 def test_in_progress_session_is_dropped_from_fetched_history(tmp_path, monkeypatch):
@@ -381,4 +406,9 @@ def test_in_progress_session_is_dropped_from_fetched_history(tmp_path, monkeypat
     monkeypatch.setitem(__import__("sys").modules, "yfinance", _FakeYF)
     out = mod.YFinanceProvider(cache_dir=tmp_path).get_ohlcv("RELIANCE", 400)
     assert out.index[-1] == frame.index[-1]
-    assert len(out) == len(frame)
+    # plan 14: the provider now always tail-slices to the requested
+    # last-N-calendar-day window (needed so a deep shared cache still returns
+    # exactly what a direct N-day fetch would) — compare against that same
+    # slice of the un-partialed frame, not its full (trading-day) length.
+    want_start = pd.Timestamp(frame.index[-1]) - pd.Timedelta(days=400)
+    assert len(out) == len(frame.loc[want_start:])

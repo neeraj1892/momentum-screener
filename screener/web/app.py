@@ -211,12 +211,15 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 cache_dir=cfg.data.cache_dir,
                 cache_ttl_hours=ttl_hours,
                 benchmark=cfg.universe.benchmark,
+                deep_lookback_days=int(cfg.data.get("deep_lookback_days", 4200)),
             )
 
     state = StateStore(
         state_dir=cfg.ui.get("state_dir"),
         positions_file=str(cfg.ui.positions_file),
-        watchlist_file=str(cfg.watchlist.file) if cfg.get("watchlist") else "watchlist.yaml",
+        watchlist_file=(
+            str(cfg.watchlist.file) if cfg.get("watchlist") else "watchlist.yaml"
+        ),
     )
     pick_history_path = state.dir / "pick_history.json"
     # Same store `run_scan` writes to (default path resolves to the same
@@ -298,7 +301,9 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             _auto_populate_earnings_calendar(cfg)
             provider = provider_factory(float(cfg.data.cache_ttl_hours))
             result = run_scan(
-                provider, cfg, regime_override=regime_override,
+                provider,
+                cfg,
+                regime_override=regime_override,
                 progress_callback=state.set_scan_progress,
                 registry_path=state.dir / "scan_registry.json",
                 closed_returns=PickHistory(pick_history_path).closed_returns(),
@@ -390,8 +395,11 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
         from ..data.universe import load_constituents
         from ..validation import (
-            auto_enable_conditions, build_validation_artifact, save_validation,
-            should_auto_enable, validation_path,
+            auto_enable_conditions,
+            build_validation_artifact,
+            save_validation,
+            should_auto_enable,
+            validation_path,
         )
 
         av = cfg.strategies.auto_validate
@@ -412,7 +420,9 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                     log.info(
                         "auto_validate: skipping %s -- last run %s day(s) ago "
                         "(min_days_between_runs=%s)",
-                        name, age_days, int(av.min_days_between_runs),
+                        name,
+                        age_days,
+                        int(av.min_days_between_runs),
                     )
                     return
 
@@ -431,7 +441,9 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         artifact = build_validation_artifact(histories, benchmark, cfg, name)
         save_validation(artifact, cfg)
 
-        old_enabled = should_auto_enable(old_artifact, cfg)[0] if old_artifact else False
+        old_enabled = (
+            should_auto_enable(old_artifact, cfg)[0] if old_artifact else False
+        )
         new_enabled, reason = should_auto_enable(artifact, cfg)
         if old_enabled == new_enabled:
             action = "no_change"
@@ -439,16 +451,22 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             action = "enabled" if new_enabled else "disabled"
 
         state.record_auto_validate_action(
-            strategy=name, action=action, gate=artifact["gate"],
+            strategy=name,
+            action=action,
+            gate=artifact["gate"],
             conditions=auto_enable_conditions(artifact, cfg),
-            holdout=artifact["holdout"], reason=reason,
+            holdout=artifact["holdout"],
+            reason=reason,
         )
         if action != "no_change":
             log.warning(
                 "auto_validate: strategy=%s action=%s holdout_mean_pct=%s "
                 "t_stat=%s bootstrap_ci_pct=%s reason=%s",
-                name, action, artifact["holdout"]["mean_ret_pct"],
-                artifact["holdout"]["t_stat"], artifact["holdout"]["bootstrap_ci_pct"],
+                name,
+                action,
+                artifact["holdout"]["mean_ret_pct"],
+                artifact["holdout"]["t_stat"],
+                artifact["holdout"]["bootstrap_ci_pct"],
                 reason,
             )
 
@@ -482,7 +500,12 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         terminal. `mode='report'` is read-only; `mode='fit'` may write
         narrative_backtest.json only if a holdout gate actually passes."""
         from ..data.universe import load_constituents
-        from ..narrative.backtest import build_dataset, edge_report, render_report, run_fit_and_gate
+        from ..narrative.backtest import (
+            build_dataset,
+            edge_report,
+            render_report,
+            run_fit_and_gate,
+        )
 
         nb_running.set()
         try:
@@ -516,7 +539,9 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 # Fit/gate consume the non-overlapping gating dataset
                 # (sample_every_days), never the dense exploratory one.
                 rows = build_dataset(
-                    histories, benchmark, cfg,
+                    histories,
+                    benchmark,
+                    cfg,
                     cadence_days=int(cfg.narrative_backtest.sample_every_days),
                 )
                 result = run_fit_and_gate(rows, cfg)
@@ -618,29 +643,42 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         }
 
     @app.post("/api/narrative-backtest")
-    def api_narrative_backtest(mode: str = "report", years: float | None = None, symbols: str = ""):
+    def api_narrative_backtest(
+        mode: str = "report", years: float | None = None, symbols: str = ""
+    ):
         if mode not in ("report", "fit"):
             return {"ok": False, "message": "mode must be 'report' or 'fit'"}
         sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
         with nb_lock:
             if nb_running.is_set():
-                return {"ok": False, "message": "a narrative backtest is already running"}
+                return {
+                    "ok": False,
+                    "message": "a narrative backtest is already running",
+                }
             nb_running.set()
         threading.Thread(
-            target=run_narrative_backtest_background, args=(mode, years, sym_list), daemon=True
+            target=run_narrative_backtest_background,
+            args=(mode, years, sym_list),
+            daemon=True,
         ).start()
         return {"ok": True, "message": f"narrative backtest ({mode}) started"}
 
     @app.get("/api/narrative-backtest/status")
     def api_narrative_backtest_status():
-        return {"running": nb_running.is_set(), "last_result": state.snapshot().get("narrative_backtest")}
+        return {
+            "running": nb_running.is_set(),
+            "last_result": state.snapshot().get("narrative_backtest"),
+        }
 
     @app.post("/api/compounders")
     def api_compounders(symbols: str = ""):
         sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
         with compounders_lock:
             if compounders_running.is_set():
-                return {"ok": False, "message": "a compounders screen is already running"}
+                return {
+                    "ok": False,
+                    "message": "a compounders screen is already running",
+                }
             compounders_running.set()
         threading.Thread(
             target=run_compounders_background, args=(sym_list,), daemon=True
@@ -649,7 +687,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.get("/api/compounders/status")
     def api_compounders_status():
-        return {"running": compounders_running.is_set(), "last_result": state.snapshot().get("compounders")}
+        return {
+            "running": compounders_running.is_set(),
+            "last_result": state.snapshot().get("compounders"),
+        }
 
     @app.post("/api/microcaps")
     def api_microcaps(symbols: str = ""):
@@ -665,7 +706,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.get("/api/microcaps/status")
     def api_microcaps_status():
-        return {"running": microcaps_running.is_set(), "last_result": state.snapshot().get("microcaps")}
+        return {
+            "running": microcaps_running.is_set(),
+            "last_result": state.snapshot().get("microcaps"),
+        }
 
     @app.post("/api/scan/reuse", response_model=ScanReuseOut)
     def api_scan_reuse(regime: str = ""):
@@ -764,7 +808,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.post("/api/positions/{symbol}/close")
     def api_close_position(symbol: str, body: ClosePositionIn):
-        """"I sold this" — moves the position to the closed_positions
+        """ "I sold this" — moves the position to the closed_positions
         ledger with realized P&L. Distinct from DELETE (✕, "remove as a
         mistake" — no ledger entry)."""
         record = state.close_position(symbol, body.exit_price, body.exit_date)
@@ -774,7 +818,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.post("/api/positions/{symbol}/partial")
     def api_record_partial(symbol: str, body: PartialIn):
-        """"Book half" acted on — appends to `partials` in positions.yaml
+        """ "Book half" acted on — appends to `partials` in positions.yaml
         so monitor.py's post-T1 trail-the-remainder branch fires on the
         next pass instead of repeating "BOOK HALF" forever (plan 11
         review remediation step 16)."""
@@ -792,8 +836,15 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
         positions = state.read_positions_raw()
         if not positions:
-            return {"positions": [], "totals": {"cost_basis": 0.0, "market_value": 0.0,
-                                                 "unrealized_pnl": 0.0, "dividend_income": 0.0}}
+            return {
+                "positions": [],
+                "totals": {
+                    "cost_basis": 0.0,
+                    "market_value": 0.0,
+                    "unrealized_pnl": 0.0,
+                    "dividend_income": 0.0,
+                },
+            }
         provider = provider_factory(float(cfg.data.cache_ttl_hours))
         prices: dict = {}
         dividends: dict = {}
@@ -812,7 +863,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     @app.post("/api/watchlist")
     def api_add_watch(watch: WatchIn):
-        """"Watch this" — from a pick or stage-analysis row (plan 11 step 19)."""
+        """ "Watch this" — from a pick or stage-analysis row (plan 11 step 19)."""
         record = state.add_watch(watch.model_dump())
         return {"ok": True, "watch": record}
 
