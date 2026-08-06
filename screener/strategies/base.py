@@ -12,6 +12,7 @@ evaluate() consumes only the standardized FeatureSet, returns a candidate
 dict (score, factor contributions, trade plan, explanation) or None.
 All outputs are deterministic and traceable to factor contributions.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -42,8 +43,11 @@ class Strategy(ABC):
         trend = regime.get("trend_regime")
         vol = regime.get("vol_regime")
         if trend not in self.trend_regimes:
-            return False, f"inactive in {trend} regime " \
-                          f"(trades in: {', '.join(sorted(self.trend_regimes))})"
+            return (
+                False,
+                f"inactive in {trend} regime "
+                f"(trades in: {', '.join(sorted(self.trend_regimes))})",
+            )
         if vol in self.avoid_vol_regimes:
             return False, f"switched off in {vol} conditions"
         return True, ""
@@ -56,19 +60,29 @@ class Strategy(ABC):
 
     # -- helpers ----------------------------------------------------------------
 
-    def make_candidate(self, features: dict, total: float, components: dict,
-                       weights: dict, trade_plan: dict, why: list[str],
-                       risks: list[str]) -> dict:
+    def make_candidate(
+        self,
+        features: dict,
+        total: float,
+        components: dict,
+        weights: dict,
+        trade_plan: dict,
+        why: list[str],
+        risks: list[str],
+    ) -> dict:
         """Standard candidate shape with factor contribution tracing."""
-        contributions = {k: round(components[k] * weights.get(k, 0), 2)
-                         for k in components}
+        contributions = {
+            k: round(components[k] * weights.get(k, 0), 2) for k in components
+        }
         snap = features["snapshot"]
         b = snap.get("beta")
-        score = {"total": round(total, 2),
-                 "grade": _grade(total),
-                 "components": {k: round(v, 1) for k, v in components.items()},
-                 "weights": weights,
-                 "factor_contributions": contributions}
+        score = {
+            "total": round(total, 2),
+            "grade": _grade(total),
+            "components": {k: round(v, 1) for k, v in components.items()},
+            "weights": weights,
+            "factor_contributions": contributions,
+        }
 
         # RankingService.rank_candidates sorts on `confidence` -- every
         # candidate needs it, not just momentum/value (which compute their
@@ -87,8 +101,11 @@ class Strategy(ABC):
             "score": score,
             "confidence": confidence,
             "trade_plan": trade_plan,
-            "explanation": {"why_selected": why, "possible_risks": risks,
-                            "invalidation_level": trade_plan.get("stop_loss")},
+            "explanation": {
+                "why_selected": why,
+                "possible_risks": risks,
+                "invalidation_level": trade_plan.get("stop_loss"),
+            },
             "risk_metrics": {
                 "atr_pct": round(snap["atr_pct"], 2),
                 "beta": round(b, 2) if b == b and b is not None else None,
@@ -139,8 +156,18 @@ def build_strategies(cfg: Config) -> dict[str, Strategy]:
     `_evidence_enables` when config disables them but `auto_validate.
     auto_enable` says the holdout gate has passed (step 33's remedy a')."""
     # importing registers them
-    from . import (breakout, compounder, intraday, mean_reversion,  # noqa: F401
-                   momentum, swing, trend_following, value)
+    from . import (
+        breakout,
+        compounder,
+        intraday,
+        mean_reversion,  # noqa: F401
+        momentum,
+        swing,
+        trend_following,
+        value,
+        value_momentum,
+    )
+
     out = {}
     sconf = cfg.get("strategies")
     for name, cls in sorted(STRATEGY_REGISTRY.items()):

@@ -140,7 +140,9 @@ def test_unvalidated_strategies_ship_disabled(tmp_path):
     from screener.validation import validation_path
 
     default = build_strategies(load_config())
-    assert set(default) == {"momentum", "value", "intraday", "swing"}
+    # value_momentum, like swing, ships enabled by explicit human request but
+    # UNVALIDATED (fundamentals have no free point-in-time history to backtest).
+    assert set(default) == {"momentum", "value", "intraday", "swing", "value_momentum"}
     # registry still holds all seven; enabling any remaining one is one config flip
     all_on = build_strategies(
         load_config(
@@ -152,12 +154,13 @@ def test_unvalidated_strategies_ship_disabled(tmp_path):
             }
         )
     )
-    assert len(all_on) == 7
+    assert len(all_on) == 8  # 7 base strategies + value_momentum
     assert set(STRATEGY_REGISTRY) >= {
         "swing",
         "breakout",
         "mean_reversion",
         "trend_following",
+        "value_momentum",
     }
 
     # The interim-posture precondition, made executable rather than a

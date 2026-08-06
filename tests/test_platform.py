@@ -286,6 +286,7 @@ def test_strategies_declare_gating(pcfg):
     assert set(strategies) == {
         "momentum",
         "value",
+        "value_momentum",  # enabled-by-default, unvalidated (see config.yaml)
         "swing",
         "breakout",
         "mean_reversion",
@@ -335,19 +336,34 @@ def test_make_candidate_sets_status_so_platform_filter_admits_it(pcfg):
             }
         )
     )
-    make_candidate_users = {"breakout", "intraday", "mean_reversion",
-                            "swing", "trend_following"}
+    make_candidate_users = {
+        "breakout",
+        "intraday",
+        "mean_reversion",
+        "swing",
+        "trend_following",
+    }
     assert make_candidate_users <= set(strategies)
     features = {
         "symbol": "RELIANCE",
         "industry": "IT",
-        "snapshot": {"beta": 1.1, "atr_pct": 2.0, "volatility_ann": 25.0,
-                     "adtv_crore": 50.0},
+        "snapshot": {
+            "beta": 1.1,
+            "atr_pct": 2.0,
+            "volatility_ann": 25.0,
+            "adtv_crore": 50.0,
+        },
     }
     for name in make_candidate_users:
         cand = strategies[name].make_candidate(
-            features, total=75.0, components={"x": 75.0}, weights={"x": 1.0},
-            trade_plan={"stop_loss": 100.0}, why=["why"], risks=["risk"])
+            features,
+            total=75.0,
+            components={"x": 75.0},
+            weights={"x": 1.0},
+            trade_plan={"stop_loss": 100.0},
+            why=["why"],
+            risks=["risk"],
+        )
         assert cand.get("status") == "candidate"
 
 
