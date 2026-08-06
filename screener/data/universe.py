@@ -1,4 +1,4 @@
-"""Universe construction: Nifty 500 constituents + tradability filters.
+"""Universe construction: Nifty Total Market (~750) constituents + tradability filters.
 
 Constituents come from NSE's official archive CSV, with a bundled snapshot
 as fallback. Tradability filters (price floor, liquidity floor, circuit
@@ -15,9 +15,13 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-NSE_NIFTY500_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
+NSE_UNIVERSE_URL = (
+    "https://archives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
+)
 SNAPSHOT_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "nifty500_snapshot.csv"
+    Path(__file__).resolve().parent.parent.parent
+    / "data"
+    / "niftytotalmarket_snapshot.csv"
 )
 
 
@@ -49,10 +53,10 @@ def _enrich_with_financedatabase(df: pd.DataFrame) -> None:
 
 def load_constituents(refresh: bool = True) -> pd.DataFrame:
     """Return DataFrame[symbol, name, industry, sector, industry_group] of
-    the Nifty 500.
+    the Nifty Total Market (~750).
 
     Excludes non-EQ series and NSE 'dummy' placeholder entries. ETFs are
-    not part of Nifty 500, so no separate ETF filter is needed here.
+    not index constituents, so no separate ETF filter is needed here.
 
     `sector`/`industry_group` are FinanceDatabase's richer 3-tier taxonomy,
     added as optional enrichment columns alongside the existing flat
@@ -68,11 +72,11 @@ def load_constituents(refresh: bool = True) -> pd.DataFrame:
             import requests
 
             resp = requests.get(
-                NSE_NIFTY500_URL, timeout=15, headers={"User-Agent": "Mozilla/5.0"}
+                NSE_UNIVERSE_URL, timeout=15, headers={"User-Agent": "Mozilla/5.0"}
             )
             resp.raise_for_status()
             df = pd.read_csv(io.StringIO(resp.text))
-            log.info("Fetched %d Nifty 500 constituents from NSE", len(df))
+            log.info("Fetched %d universe constituents from NSE", len(df))
         except Exception as exc:
             log.warning("NSE constituent fetch failed (%s); using snapshot", exc)
     if df is None:

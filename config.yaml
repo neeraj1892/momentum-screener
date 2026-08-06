@@ -243,7 +243,7 @@ regime_engine:
   low_vol_ann_pct: 10.0
 
 universe:
-  index_name: "NIFTY 500"
+  index_name: "NIFTY TOTAL MARKET"   # ~750 constituents (Nifty 500 + Midcap/Smallcap/Microcap); label only — source is fixed in data/universe.py
   benchmark: "^NSEI"            # Nifty 50 on Yahoo Finance
   min_price: 100.0              # exclude stocks below Rs 100
   min_adtv_crore: 20.0          # min 20-day avg daily traded value, Rs crore
