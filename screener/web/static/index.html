@@ -317,8 +317,20 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
     <option value="sh_breakout_readiness">Sort: Breakout Readiness</option>
     <option value="sh_pullback_quality">Sort: Pullback Quality</option>
   </select>
+  <button class="ghost" onclick="rerunBacktest()" title="Re-run the point-in-time holdout backtest to re-check which calls earn a ✓ backtested tag. Replays ~10y over the full universe (a few minutes); only updates calibration if the embargoed gate passes.">↻ Re-run backtest</button>
+  <span id="rerun-bt-status" class="sub"></span>
 </div>
 <div id="narrative" class="scroll-box"></div>
+</details>
+
+<details><summary><h2 style="display:inline">Strategy backtest (walk-forward)</h2></summary>
+<div class="sub">Replays the momentum strategy day-by-day over history and reports return, drawdown, Sharpe and a permutation p-value. Heavy (a few minutes); survivorship-flattered and technical-only. Run it after a full scan.</div>
+<div style="margin:8px 0">
+  Years: <input id="sbt-years" type="number" step="1" min="2" value="10" style="width:70px">
+  <button class="ghost" onclick="runStrategyBacktest()">Run strategy backtest</button>
+  <span id="sbt-status" class="sub"></span>
+</div>
+<div id="sbt-result"></div>
 </details>
 
 <details open><summary><h2 style="display:inline">Alerts</h2></summary>
@@ -1491,6 +1503,93 @@ async function runNarrativeBacktest(mode) {
     if (!stillRunning) clearInterval(poll);
   }, 5000);
 }
+
+// Visible one-click re-run of the holdout backtest (the buttons in the hidden
+// advanced panel do the same, but users can't find them). Reuses the existing
+// /api/narrative-backtest endpoint; reports status inline next to the calls.
+async function rerunBacktest() {
+  const typed = prompt(
+    'Re-run the point-in-time backtest to re-check which calls earn a "✓ backtested" tag?\n\n' +
+    'This replays ~10 years over the full universe (a few minutes) and only changes ' +
+    'calibration if the embargoed holdout gate passes. Type YES to confirm:'
+  );
+  if (typed !== 'YES') return;
+  const badge = $('rerun-bt-status');
+  badge.style.color = 'var(--amber)';
+  badge.textContent = ' running backtest… (a few minutes; you can keep using the app)';
+  let r;
+  try {
+    r = await (await fetch('/api/narrative-backtest?mode=fit', { method: 'POST' })).json();
+  } catch (e) {
+    badge.textContent = ' could not start: ' + e; return;
+  }
+  if (!r.ok) { badge.textContent = ' ' + (r.message || 'could not start'); return; }
+  const poll = setInterval(async () => {
+    let s;
+    try { s = await (await fetch('/api/narrative-backtest/status')).json(); }
+    catch (e) { return; }
+    if (s.running) return;
+    clearInterval(poll);
+    badge.style.color = 'var(--text)';
+    badge.textContent = ' done — re-run a scan to refresh the ✓ backtested / tested—no-edge labels.';
+  }, 5000);
+}
+
+// Strategy walk-forward backtest — on-demand from the dashboard (heavy research run).
+async function runStrategyBacktest() {
+  const typed = prompt(
+    'Run the strategy walk-forward backtest?\n\n' +
+    'Replays the momentum strategy day-by-day over history (a few minutes). ' +
+    'Survivorship-flattered and technical-only. Type YES to confirm:'
+  );
+  if (typed !== 'YES') return;
+  const years = $('sbt-years').value.trim();
+  const badge = $('sbt-status');
+  badge.style.color = 'var(--amber)';
+  badge.textContent = ' running… (a few minutes; you can keep using the app)';
+  let url = '/api/strategy-backtest';
+  if (years) url += `?years=${encodeURIComponent(years)}`;
+  let r;
+  try { r = await (await fetch(url, { method: 'POST' })).json(); }
+  catch (e) { badge.textContent = ' could not start: ' + e; return; }
+  if (!r.ok) { badge.textContent = ' ' + (r.message || 'could not start'); return; }
+  const poll = setInterval(async () => {
+    let s;
+    try { s = await (await fetch('/api/strategy-backtest/status')).json(); }
+    catch (e) { return; }
+    if (s.running) return;
+    clearInterval(poll);
+    renderStrategyBacktest(s.last_result);
+  }, 5000);
+}
+function renderStrategyBacktest(res) {
+  const badge = $('sbt-status'), el = $('sbt-result');
+  if (!res) return;
+  if (res.error) { badge.style.color = 'var(--amber)'; badge.textContent = ' failed: ' + esc(res.error); return; }
+  const m = res.metrics || {};
+  badge.style.color = 'var(--text)';
+  badge.textContent = ` done — ${res.n_symbols} symbols, ${res.years}y`;
+  const R = [
+    ['Trades', m.trades], ['CAGR %', m.cagr_pct], ['Win rate %', m.win_rate_pct],
+    ['Max drawdown %', m.max_drawdown_pct], ['Sharpe', m.sharpe], ['Sortino', m.sortino],
+    ['Calmar', m.calmar], ['Profit factor', m.profit_factor],
+    ['Expectancy % (post-tax)', m.expectancy_post_tax_pct],
+    ['Total return % (post-tax)', m.total_return_post_tax_pct],
+    ['Avg holding days', m.avg_holding_days], ['Permutation p-value', m.permutation_p_value],
+  ];
+  el.innerHTML = '<table>' + R.map(([k, v]) =>
+    `<tr><td>${k}</td><td style="text-align:right"><b>${v == null ? '—' : v}</b></td></tr>`).join('') + '</table>'
+    + (m.significance_note ? `<div class="sub">${esc(m.significance_note)}</div>` : '')
+    + '<div class="sub">⚠ Survivorship-flattered (current constituents backfilled) and technical-only — an optimistic bound.</div>';
+}
+async function loadStrategyBacktest() {
+  try {
+    const s = await (await fetch('/api/strategy-backtest/status')).json();
+    if (s.running) $('sbt-status').textContent = ' running… (a few minutes)';
+    else if (s.last_result) renderStrategyBacktest(s.last_result);
+  } catch (e) {}
+}
+document.addEventListener('DOMContentLoaded', loadStrategyBacktest);
 
 async function addPos(ev) {
   ev.preventDefault();

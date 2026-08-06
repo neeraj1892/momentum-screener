@@ -55,6 +55,7 @@ class StateStore:
             "last_scan_error": None,
             "scan_progress": None,
             "narrative_backtest": None,
+            "strategy_backtest": None,
             "compounders": None,
             "closed_positions": [],
             "watchlist_results": [],
@@ -113,9 +114,14 @@ class StateStore:
                 if (
                     old is not None
                     and old != v
-                    and v in (
-                        "WARN", "EXIT", "BOOK", "BOOK HALF",
-                        "MOVE STOP TO ENTRY", "REDUCE",
+                    and v
+                    in (
+                        "WARN",
+                        "EXIT",
+                        "BOOK",
+                        "BOOK HALF",
+                        "MOVE STOP TO ENTRY",
+                        "REDUCE",
                     )
                 ):
                     new_alerts.append(
@@ -229,19 +235,22 @@ class StateStore:
         with self._lock:
             narrative_index = self._data.get("narrative_index") or {}
             held_symbols = {
-                r["symbol"] for r in self._data.get("monitor", [])
+                r["symbol"]
+                for r in self._data.get("monitor", [])
                 if r.get("verdict") not in (None, "ERROR")
             }
         out = []
         for sym in sorted(held_symbols):
             n = narrative_index.get(sym)
             if n and n.get("portfolio_role") == "Add on Pullback":
-                out.append({
-                    "symbol": sym,
-                    "portfolio_role": "Add on Pullback — you hold this",
-                    "rating": n.get("rating"),
-                    "narrative_text": n.get("narrative_text"),
-                })
+                out.append(
+                    {
+                        "symbol": sym,
+                        "portfolio_role": "Add on Pullback — you hold this",
+                        "rating": n.get("rating"),
+                        "narrative_text": n.get("narrative_text"),
+                    }
+                )
         return out
 
     def set_narrative_backtest(self, **result: object) -> None:
@@ -249,6 +258,16 @@ class StateStore:
         surfaced so the dashboard needs no terminal for a research run."""
         with self._lock:
             self._data["narrative_backtest"] = {
+                **result,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            self._save()
+
+    def set_strategy_backtest(self, **result: object) -> None:
+        """Last strategy walk-forward backtest (backtest/engine.py::run_backtest),
+        surfaced so the dashboard can run it on demand without a terminal."""
+        with self._lock:
+            self._data["strategy_backtest"] = {
                 **result,
                 "generated_at": datetime.now().isoformat(timespec="seconds"),
             }
@@ -284,8 +303,13 @@ class StateStore:
             self._save()
 
     def record_auto_validate_action(
-        self, strategy: str, action: str, gate: dict, conditions: dict,
-        holdout: dict, reason: str,
+        self,
+        strategy: str,
+        action: str,
+        gate: dict,
+        conditions: dict,
+        holdout: dict,
+        reason: str,
     ) -> None:
         """Audit trail for an automatic evidence-enablement decision (plan
         11 review remediation step 34) -- `action` is "enabled" |
@@ -310,12 +334,15 @@ class StateStore:
             )[:MAX_ALERTS]
             if action in ("enabled", "disabled"):
                 self._data["alerts"] = (
-                    [{
-                        "time": entry["time"],
-                        "symbol": strategy.upper(),
-                        "verdict": "BOOK" if action == "enabled" else "EXIT",
-                        "message": f"strategy auto-{action}: {reason}"[:200],
-                    }] + self._data["alerts"]
+                    [
+                        {
+                            "time": entry["time"],
+                            "symbol": strategy.upper(),
+                            "verdict": "BOOK" if action == "enabled" else "EXIT",
+                            "message": f"strategy auto-{action}: {reason}"[:200],
+                        }
+                    ]
+                    + self._data["alerts"]
                 )[:MAX_ALERTS]
             self._save()
 
@@ -403,7 +430,9 @@ class StateStore:
                     del existing["qty"]
             self._write_positions(positions)
 
-    def close_position(self, symbol: str, exit_price: float, exit_date: str) -> dict | None:
+    def close_position(
+        self, symbol: str, exit_price: float, exit_date: str
+    ) -> dict | None:
         """Move a position from positions.yaml to the closed_positions
         ledger with realized P&L — "I sold this", distinct from ✕ (remove
         as a mistake, no ledger entry)."""
@@ -492,7 +521,7 @@ class StateStore:
         return data.get("watchlist", []) or []
 
     def add_watch(self, entry: dict) -> dict:
-        """"Watch this" — a symbol you're waiting on, not yet a position.
+        """ "Watch this" — a symbol you're waiting on, not yet a position.
         Unlike positions, multiple watches on the same symbol are allowed
         (different setups/triggers), so entries are keyed by a generated
         `id` rather than the symbol."""
@@ -530,7 +559,9 @@ class StateStore:
                 return False
             self._write_watchlist(keep)
             self._data["watchlist_results"] = [
-                r for r in self._data.get("watchlist_results", []) if r.get("id") != watch_id
+                r
+                for r in self._data.get("watchlist_results", [])
+                if r.get("id") != watch_id
             ]
             self._save()
             return True

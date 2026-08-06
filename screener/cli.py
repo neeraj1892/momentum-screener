@@ -189,15 +189,35 @@ def _auto_populate_earnings_calendar(cfg, path=None) -> None:
 
 
 def _narrative_calibration_is_current(cfg) -> bool:
-    """True when a narrative_backtest artifact exists AND its config_hash still
-    matches the live config — i.e. no recalibration is owed. The single source
-    of the 'is it stale?' decision, shared by `--if-stale` and the scan-time
-    auto-trigger so they can never disagree."""
+    """True when a narrative_backtest artifact exists, its config_hash matches
+    the live config, AND it is not older than
+    `narrative_backtest.max_staleness_days`. The age check matters on a machine
+    that isn't always on: a scan after a 10-day gap should refit on age, not
+    only when config changes. The single source of the 'is it stale?' decision,
+    shared by `--if-stale` and the scan-time auto-trigger so they never disagree."""
+    import time
+
     from .core.utils import config_fingerprint
-    from .narrative.backtest import load_narrative_backtest
+    from .narrative.backtest import load_narrative_backtest, narrative_backtest_path
 
     art = load_narrative_backtest(cfg)
-    return art is not None and art.get("config_hash") == config_fingerprint(cfg)
+    if art is None or art.get("config_hash") != config_fingerprint(cfg):
+        return False
+    nb = getattr(cfg, "narrative_backtest", None)
+    max_age = (
+        float(nb.get("max_staleness_days", 30))
+        if nb is not None and hasattr(nb, "get")
+        else 30.0
+    )
+    if max_age <= 0:
+        return True  # 0/negative disables age-based refit (config-hash only)
+    try:
+        age_days = (
+            time.time() - narrative_backtest_path(cfg).stat().st_mtime
+        ) / 86400.0
+    except OSError:
+        return False  # artifact vanished between load and stat -> refit
+    return age_days <= max_age
 
 
 def _maybe_trigger_narrative_recal(cfg) -> None:
@@ -235,9 +255,22 @@ def _maybe_trigger_narrative_recal(cfg) -> None:
         )
 
 
+def _prune_price_cache(cfg) -> None:
+    """Keep only `data.cache_keep_dates` recent session-dates of price cache —
+    the date-keyed cache otherwise grows unbounded on a machine scanned
+    intermittently. Never fatal: cache hygiene must not fail a scan."""
+    try:
+        from .data.yfinance_provider import prune_ohlcv_cache
+
+        prune_ohlcv_cache(cfg.data.cache_dir, int(cfg.data.get("cache_keep_dates", 3)))
+    except Exception:
+        logging.getLogger(__name__).debug("price-cache prune skipped", exc_info=True)
+
+
 def cmd_scan(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
+    _prune_price_cache(cfg)
     _auto_populate_earnings_calendar(cfg)
     from .history import PickHistory
 

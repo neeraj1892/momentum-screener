@@ -33,6 +33,11 @@ strategies:
   # unaffected.
   momentum:        {enabled: true, max_hold_days: 30}    # calibrated (see `calibrate`)
   value:           {enabled: true}    # bear-regime coverage; thin fundamentals; see value.holding_days_max
+  # Value + Momentum intersection (cheap/quality AND trending). Enabled by
+  # explicit user request but UNVALIDATED — it depends on fundamentals with no
+  # free point-in-time history, so it CANNOT be backtested. The dashboard flags
+  # it UNVALIDATED; treat picks as a judgment funnel, not a validated signal.
+  value_momentum:  {enabled: true}
   intraday:        {enabled: true}    # has its own backtester
   # Rewritten (plan 11 step 23) to be ATR-normalized/config-driven, with a
   # dedicated `screener validate-strategy swing` harness. Enabled by
@@ -254,6 +259,8 @@ data:
   lookback_days: 400            # calendar days of history to download
   cache_dir: ".cache"
   cache_ttl_hours: 12
+  cache_keep_dates: 3           # a scan prunes price cache to the newest N session
+                                # dates (date-keyed cache never overwrites old days).
   long_lookback_days: 2500      # ~10 years — plan 11 step 29: an OPT-IN deeper
                                   # fetch used only when narrative timeframes
                                   # include weekly/monthly (compounders screen,
@@ -637,6 +644,10 @@ backtest:
 
 narrative_backtest:
   file: "narrative_backtest.json"   # written by `screener narrative-backtest`
+  max_staleness_days: 30       # a scan auto-refits calibration (in the background)
+                               # if the artifact is older than this — matters on a
+                               # machine that isn't always on. 0 disables the age
+                               # check (refit only when config changes).
   years: 10                    # history depth to FETCH (not data.lookback_days, which
                                # is the 400-day live-scan window — useless for backtest)
   horizons: [20, 60, 120]      # test all three; 60 is primary. A signal that appears at

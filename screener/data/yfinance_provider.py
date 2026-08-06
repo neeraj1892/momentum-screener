@@ -39,6 +39,33 @@ _FUNDAMENTAL_FIELDS = {
 }
 
 
+def prune_ohlcv_cache(cache_dir, keep_dates: int = 3) -> int:
+    """Delete cached OHLCV parquet files older than the newest `keep_dates`
+    session dates. The date-keyed cache never overwrites old days, so on a
+    machine that runs scans intermittently `.cache/ohlcv/` grows without bound;
+    this keeps only the most recent few sessions. Sector-index files (`_idx`,
+    no date in the name) are left untouched. Returns the number removed."""
+    d = Path(cache_dir) / "ohlcv"
+    if not d.exists() or keep_dates <= 0:
+        return 0
+    date_re = re.compile(r"_(\d{4}-\d{2}-\d{2})\.parquet$")
+    dated = []
+    for f in d.iterdir():
+        m = date_re.search(f.name)
+        if m:
+            dated.append((f, m.group(1)))
+    keep = set(sorted({dt for _, dt in dated})[-keep_dates:])
+    removed = 0
+    for f, dt in dated:
+        if dt not in keep:
+            try:
+                f.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 class YFinanceProvider(MarketDataProvider):
     name = "yfinance"
     capabilities = frozenset(

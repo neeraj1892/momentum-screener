@@ -236,6 +236,8 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     microcaps_running = threading.Event()
     deep_data_lock = threading.Lock()
     deep_data_running = threading.Event()
+    strat_bt_lock = threading.Lock()
+    strat_bt_running = threading.Event()
 
     app = FastAPI(title="Momentum Screener")
     app.state.store = state
@@ -285,13 +287,18 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         return results
 
     def run_scan_background(regime_override: str | None = None) -> None:
-        from ..cli import _auto_populate_earnings_calendar
+        from ..cli import (
+            _auto_populate_earnings_calendar,
+            _maybe_trigger_narrative_recal,
+            _prune_price_cache,
+        )
         from ..history import PickHistory
         from ..pipeline import run_scan
 
         scan_running.set()
         state.set_scan_error(None)
         try:
+            _prune_price_cache(cfg)
             # cli.py's cmd_scan already does this; run_scan_background never
             # did, so dashboard-only users never got the earnings-calendar
             # auto-populate and the 0.10-weight event-risk component stayed
@@ -330,6 +337,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 syms = ", ".join(p["symbol"] for p in picks) or "no qualifying stocks"
                 mode = (result.regime or {}).get("mode", "momentum")
                 notify(f"Scan complete ({mode} mode)", f"Top picks: {syms}")
+            # Narrative calibration self-heals: refit in the background when the
+            # artifact is stale (config changed OR older than max_staleness_days)
+            # so the NEXT scan shows fresh labels. Fire-and-forget; never delays picks.
+            _maybe_trigger_narrative_recal(cfg)
             # Picks are already persisted above -- the post-scan deep-data
             # stage (step 30: compounders, then per-strategy validation)
             # runs in its own thread/Event from here so it can never delay a
@@ -559,6 +570,36 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         finally:
             nb_running.clear()
 
+    def run_strategy_backtest_background(years: float | None) -> None:
+        """Strategy walk-forward backtest (backtest/engine.py::run_backtest),
+        started from the dashboard. Heavy: replays the momentum strategy day by
+        day over ~10y. Survivorship-flattered and technical-only (see engine)."""
+        from ..backtest.engine import run_backtest
+        from ..data.universe import load_constituents
+
+        strat_bt_running.set()
+        try:
+            yrs = float(years) if years else 10.0
+            lookback = int(yrs * 365) + 400
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            uni = load_constituents(bool(cfg.universe.refresh_constituents))
+            histories = {}
+            for row in uni.itertuples(index=False):
+                try:
+                    histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+                except Exception:
+                    continue
+            benchmark = provider.get_benchmark_ohlcv(lookback)
+            metrics = run_backtest(histories, benchmark, cfg)
+            state.set_strategy_backtest(
+                years=yrs, n_symbols=len(histories), metrics=metrics, error=None
+            )
+        except Exception as exc:
+            log.exception("Strategy backtest failed")
+            state.set_strategy_backtest(error=str(exc)[:300])
+        finally:
+            strat_bt_running.clear()
+
     # ------------------------------------------------------------------ API
 
     @app.get("/")
@@ -668,6 +709,27 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         return {
             "running": nb_running.is_set(),
             "last_result": state.snapshot().get("narrative_backtest"),
+        }
+
+    @app.post("/api/strategy-backtest")
+    def api_strategy_backtest(years: float | None = None):
+        with strat_bt_lock:
+            if strat_bt_running.is_set():
+                return {
+                    "ok": False,
+                    "message": "a strategy backtest is already running",
+                }
+            strat_bt_running.set()
+        threading.Thread(
+            target=run_strategy_backtest_background, args=(years,), daemon=True
+        ).start()
+        return {"ok": True, "message": "strategy backtest started"}
+
+    @app.get("/api/strategy-backtest/status")
+    def api_strategy_backtest_status():
+        return {
+            "running": strat_bt_running.is_set(),
+            "last_result": state.snapshot().get("strategy_backtest"),
         }
 
     @app.post("/api/compounders")
