@@ -142,9 +142,20 @@ def quarterly_earnings_summary(qf: dict | None) -> dict | None:
         return None
 
     def find_row(*needles: str) -> dict | None:
-        for key, row in qf.items():
-            if any(n in key.lower() for n in needles):
-                return row
+        """Needles loop outer with an exact-match pass before substring,
+        matching `fundamentals/derived.py::_find_row`'s fix (plan 11 review
+        remediation step 13) -- the docstring here says this was copied
+        from there, so it shares the same needle-precedence bug: "revenue"
+        used to resolve to a decoy cost-of-revenue row whenever it
+        appeared earlier in the statement's own key order."""
+        lower_to_row = {key.lower(): row for key, row in qf.items()}
+        for n in needles:
+            if n in lower_to_row:
+                return lower_to_row[n]
+        for n in needles:
+            for key, row in qf.items():
+                if n in key.lower():
+                    return row
         return None
 
     def yoy(row: dict | None) -> dict | None:

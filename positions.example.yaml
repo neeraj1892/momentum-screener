@@ -19,3 +19,15 @@ positions:
     entry_price: 1650.00
     entry_date: 2025-01-10
     book: core             # long-term conviction holding — stage_trail exit
+  - symbol: INFY
+    entry_price: 1500.00
+    entry_date: 2026-06-01
+    partials:              # optional — recorded via the dashboard's "Book
+                            # half" button (or hand-edit here) once you've
+                            # booked part of the position at T1; without at
+                            # least one entry here, monitor.py repeats
+                            # "BOOK HALF" every cycle instead of trailing
+                            # the remainder
+      - price: 1650.00
+        date: 2026-07-01
+        pct: 50.0

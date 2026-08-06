@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..filters.patterns import breakout_zone, tight_base, volatility_contraction
+from ..filters.patterns import (
+    breakout_zone,
+    tight_base,
+    vcp_multi_leg,
+    volatility_contraction,
+)
 from .base import Strategy, register
 
 
@@ -24,7 +29,18 @@ class BreakoutStrategy(Strategy):
             return None
 
         tight, tight_detail = tight_base(df, self.cfg)
-        vcp, vcp_detail = volatility_contraction(df, self.cfg)
+        # vcp_multi_leg (plan 11 review remediation step 23, decision 6):
+        # a genuine N-leg contraction read (shrinking depth + volume
+        # dry-up on real zigzag legs), replacing the single recent-vs-
+        # prior ATR-ratio proxy `volatility_contraction` used to be the
+        # only option for. Falls back to that proxy when there isn't
+        # enough history to form `patterns.vcp_min_legs` zigzag legs yet
+        # (a younger listing) rather than losing contraction detection
+        # entirely -- kept as an explicit, documented fallback, not dead code.
+        vcp, vcp_info = vcp_multi_leg(df, self.cfg)
+        if not vcp:
+            vcp, vcp_detail = volatility_contraction(df, self.cfg)
+            vcp_info = {"description": vcp_detail} if vcp else {}
         zone, zone_detail = breakout_zone(df, snap, self.cfg)
         if not zone or not (tight or vcp):
             return None
@@ -58,7 +74,7 @@ class BreakoutStrategy(Strategy):
             buy_zone=(base_high, entry * 1.01), entry=entry,
             entry_type="buy-stop above base high")
         why = [f"constructive base: {tight_detail}" if tight else
-               f"volatility contraction: {vcp_detail}",
+               f"volatility contraction: {vcp_info.get('description', '')}",
                f"breakout zone: {zone_detail}",
                f"relative volume {m['rel_volume']:.2f}x"]
         risks = ["failed breakouts reverse quickly — honor the stop",

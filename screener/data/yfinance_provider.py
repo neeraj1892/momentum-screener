@@ -52,6 +52,7 @@ class YFinanceProvider(MarketDataProvider):
         cache_ttl_hours: float = 12,
         benchmark: str = "^NSEI",
         pause_s: float = 0.0,
+        market_close: str = "15:30",
     ):
         self.cache_dir = Path(cache_dir)
         (self.cache_dir / "ohlcv").mkdir(parents=True, exist_ok=True)
@@ -59,6 +60,9 @@ class YFinanceProvider(MarketDataProvider):
         self.cache_ttl = timedelta(hours=cache_ttl_hours)
         self.benchmark = benchmark
         self.pause_s = pause_s
+        # local wall-clock time the exchange closes; today's bar only counts as
+        # a completed session after it (NSE: 15:30 IST)
+        self.market_close = market_close
 
     # -- prices ------------------------------------------------------------
 
@@ -69,14 +73,29 @@ class YFinanceProvider(MarketDataProvider):
         return self._ohlcv(self.benchmark, lookback_days)
 
     def _ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame:
-        stem = self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{lookback_days}"
+        """Price history up to the last COMPLETED session.
+
+        The cache key carries that session's date. Keyed only on
+        ticker+lookback (as it was), two symbols fetched either side of the TTL
+        boundary silently belonged to different trading days, and the window
+        start slid with `datetime.now()` so a refetch returned a
+        different-length series — a scan could mix both and still call itself
+        reproducible. The date in the key makes a day's data immutable once
+        fetched; the TTL is retained as a max-age so a bar captured moments
+        after the close is still refreshed when the exchange finalises it.
+        """
+        as_of = _last_completed_session(self.market_close)
+        stem = (
+            self.cache_dir / "ohlcv" / f"{_safe(ticker)}_{lookback_days}_{as_of}"
+        )
         cached = _read_cache(stem, self.cache_ttl)
         if cached is not None:
             return cached
 
         import yfinance as yf
 
-        start = datetime.now() - timedelta(days=lookback_days)
+        # anchored to the resolved session, not to "now"
+        start = datetime.strptime(as_of, "%Y-%m-%d") - timedelta(days=lookback_days)
         raw = yf.download(
             ticker,
             start=start.strftime("%Y-%m-%d"),
@@ -87,6 +106,14 @@ class YFinanceProvider(MarketDataProvider):
         if raw is None or raw.empty:
             raise LookupError(f"No price data for {ticker}")
         df = normalize_ohlcv(raw)
+        # drop an in-progress session: an intraday partial candle otherwise
+        # shifts every indicator, so the same scan run before and after the
+        # close disagreed
+        df = df.loc[: pd.Timestamp(as_of)]
+        if df.empty:
+            raise LookupError(
+                f"No completed sessions at or before {as_of} for {ticker}"
+            )
         _write_cache(df, stem)
         if self.pause_s:
             time.sleep(self.pause_s)
@@ -343,20 +370,52 @@ class YFinanceProvider(MarketDataProvider):
         return out if out["years"] else None
 
 
+def _last_completed_session(market_close: str = "15:30", now: datetime | None = None) -> str:
+    """`YYYY-MM-DD` of the most recent session that has finished.
+
+    Weekends roll back to Friday; before the close, back to the previous
+    weekday. Exchange holidays are NOT modelled — on a holiday this returns a
+    date the provider simply has no bar for, which is harmless: the pipeline
+    pins the scan to the benchmark's actual last bar and every symbol is
+    aligned to that.
+    # ponytail: no holiday calendar, add one only if holiday-day scans matter.
+    """
+    now = now or datetime.now()
+    hh, _, mm = market_close.partition(":")
+    close = now.replace(hour=int(hh), minute=int(mm or 0), second=0, microsecond=0)
+    day = now.date() if now >= close else (now - timedelta(days=1)).date()
+    while day.weekday() >= 5:  # Sat/Sun -> back to Friday
+        day = day - timedelta(days=1)
+    return day.isoformat()
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def _ext(stem: Path, ext: str) -> Path:
+    """Append an extension instead of `Path.with_suffix`.
+
+    `_safe` keeps '.', so an equity stem like `RELIANCE.NS_400_2026-07-31` has
+    a Path "suffix" of `.NS_400_2026-07-31` — `with_suffix('.parquet')` replaced
+    all of it, collapsing every key to `RELIANCE.parquet`. The lookback window
+    was therefore never part of the cache key either, so the 400-day scan fetch
+    and the ~2500-day `long_lookback_days` fetch shared one file and overwrote
+    each other within the TTL.
+    """
+    return stem.with_name(stem.name + ext)
 
 
 def _write_cache(df: pd.DataFrame, stem: Path) -> None:
     """Prefer parquet; fall back to pickle if no parquet engine installed."""
     try:
-        df.to_parquet(stem.with_suffix(".parquet"))
+        df.to_parquet(_ext(stem, ".parquet"))
     except ImportError:
-        df.to_pickle(stem.with_suffix(".pkl"))
+        df.to_pickle(_ext(stem, ".pkl"))
 
 
 def _read_cache(stem: Path, ttl: timedelta) -> pd.DataFrame | None:
-    pq, pkl = stem.with_suffix(".parquet"), stem.with_suffix(".pkl")
+    pq, pkl = _ext(stem, ".parquet"), _ext(stem, ".pkl")
     if _fresh(pq, ttl):
         try:
             return pd.read_parquet(pq)

@@ -10,11 +10,36 @@ import pandas as pd
 from ..indicators.engine import atr
 
 
-def risk_vetoes(df: pd.DataFrame, snapshot: dict, cfg) -> list[str]:
-    """Return list of veto reasons (empty list = passes)."""
+def risk_vetoes(
+    df: pd.DataFrame, snapshot: dict, cfg,
+    shareholding_row: dict | None = None,
+) -> list[str]:
+    """Return list of veto reasons (empty list = passes).
+
+    `shareholding_row` is this symbol's `{"promoter_pct":, "pledged_pct":,
+    "as_of":}` row from `shareholding.csv` (`shareholding.py::
+    load_shareholding`), or None if the file doesn't cover it -- optional
+    and defaults to None so every existing caller is unaffected. Before
+    this (plan 11 review remediation step 22e, decision 5), the pledge
+    veto reached only the Reco Analyzer; a 40%-pledged promoter stock
+    could still be a top momentum pick, since this — the actual scan
+    gate — never consulted `shareholding.csv` at all."""
     vetoes: list[str] = []
     close = df["close"]
     r = cfg.risk
+
+    if shareholding_row is not None:
+        from ..shareholding import DEFAULT_PLEDGE_VETO_THRESHOLD_PCT, pledge_veto
+
+        threshold = float(
+            cfg.get("shareholding", {}).get(
+                "pledge_veto_threshold_pct", DEFAULT_PLEDGE_VETO_THRESHOLD_PCT
+            )
+        )
+        reason = pledge_veto(shareholding_row, threshold)
+        if reason:
+            as_of = shareholding_row.get("as_of") or "unknown date"
+            vetoes.append(f"{reason} (as of {as_of})")
 
     # 1. Extended above 50 EMA
     if snapshot["ext_above_ema50_pct"] > float(r.max_ext_above_ema50_pct):

@@ -55,6 +55,39 @@ def _provider(cfg, refresh: bool = False):
     )
 
 
+def _print_churn(cfg) -> None:
+    """Say what changed since the last scan and whether price can explain it —
+    so "the picks moved again" is answerable on the spot rather than a mystery.
+    Never fatal: a diagnostic must not fail a scan."""
+    try:
+        from .registry import JsonScanRegistry
+        from .reporting.churn import diff_latest
+
+        top_n = int(cfg.scoring.top_n) if cfg.get("scoring") else 5
+        diff = diff_latest(JsonScanRegistry(), top_n)
+        if not diff or diff.get("note") == "no prior scan to compare against":
+            return
+        print(f"  - vs previous scan: {diff['note']}")
+        for entry in diff["entered"]:
+            top = (entry.get("component_deltas") or [None])[0]
+            why = (
+                f" (biggest move: {top['component']} {top['delta']:+.1f})"
+                if top
+                else ""
+            )
+            print(f"      + {entry['symbol']} entered{why}")
+        for entry in diff["exited"]:
+            still = "" if entry["still_a_candidate"] else ", no longer a candidate"
+            print(f"      - {entry['symbol']} left{still}")
+        if diff["unexplained_by_price"]:
+            print(
+                "      ! same trading date as the previous scan, so this churn "
+                "is not price movement — check the cohort size above"
+            )
+    except Exception:
+        pass
+
+
 def _print_pick(rank: int, c: dict) -> None:
     plan, exp, s = c["trade_plan"], c["explanation"], c["snapshot"]
     print(f"\n{'=' * 70}")
@@ -151,7 +184,12 @@ def cmd_scan(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
     _auto_populate_earnings_calendar(cfg)
-    result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
+    from .history import PickHistory
+
+    result = run_scan(
+        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        closed_returns=PickHistory().closed_returns(),
+    )
 
     reg = result.regime
     if reg:
@@ -163,10 +201,20 @@ def cmd_scan(args) -> int:
             print(
                 "  - leading sectors: " + ", ".join(f"{s} ({v:+.1f}%)" for s, v in top3)
             )
+    stale = [e for e in result.errors if e.get("stage") == "stale_history"]
     print(
-        f"\nScanned universe; {len(result.candidates)} candidates passed all "
-        f"gates, {len(result.rejected)} rejected, {len(result.errors)} data errors."
+        f"\nScanned universe as of {result.as_of}; {len(result.candidates)} "
+        f"candidates passed all gates, {len(result.rejected)} rejected, "
+        f"{len(result.errors)} data errors"
+        + (f" ({len(stale)} excluded as stale)" if stale else "")
+        + "."
     )
+    if result.rs_cohort_size:
+        print(
+            f"  - relative strength ranked against {result.rs_cohort_size} "
+            "scanned symbols"
+        )
+    _print_churn(cfg)
     picks = result.top_picks(int(cfg.scoring.top_n))
     # persist for the web dashboard + permanent pick history
     try:
@@ -176,8 +224,6 @@ def cmd_scan(args) -> int:
             [{k: v for k, v in c.items() if k != "snapshot"} for c in picks],
             regime=result.regime,
         )
-        from .history import PickHistory
-
         hist = PickHistory()
         hist.record(picks, source="scan", regime=result.regime)
         hist.update_outcomes(provider.get_ohlcv, int(cfg.data.lookback_days))
@@ -210,7 +256,12 @@ def cmd_scan(args) -> int:
 def cmd_stage(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
-    result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
+    from .history import PickHistory
+
+    result = run_scan(
+        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        closed_returns=PickHistory().closed_returns(),
+    )
 
     from .stage import STAGE_LABELS
 
@@ -255,7 +306,12 @@ def cmd_stage(args) -> int:
 def cmd_narrative(args) -> int:
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
-    result = run_scan(provider, cfg, symbols=args.symbols, regime_override=args.regime)
+    from .history import PickHistory
+
+    result = run_scan(
+        provider, cfg, symbols=args.symbols, regime_override=args.regime,
+        closed_returns=PickHistory().closed_returns(),
+    )
 
     for symbol, n in result.narrative_index.items():
         print(f"\n{'=' * 70}\n{symbol} — {n['rating']}\n{'=' * 70}")
@@ -365,9 +421,11 @@ def cmd_analyze(args) -> int:
         # also surface any gate failures informationally
         from .filters.risk import risk_vetoes
         from .indicators.engine import compute_snapshot
+        from .shareholding import load_shareholding
 
         df = provider.get_ohlcv(args.symbol.upper(), int(cfg.data.lookback_days))
-        vetoes = risk_vetoes(df, res["snapshot"], cfg)
+        shareholding_row = load_shareholding().get(args.symbol.upper())
+        vetoes = risk_vetoes(df, res["snapshot"], cfg, shareholding_row=shareholding_row)
         if vetoes:
             print("\nNOTE — would be vetoed in a live scan:")
             for v in vetoes:
@@ -806,93 +864,23 @@ def cmd_compounders(args) -> int:
     this from a backtested trade signal."""
     cfg = load_config(args.config)
     provider = _provider(cfg, refresh=args.refresh)
-    from .core.features import FeatureContext, FeatureEngine
-    from .data.providers import build_provider_stack
-    from .regime import compute_sector_rs
-    from .strategies.compounder import CompounderStrategy
+    from .strategies.compounder import screen_compounders
 
-    uni = _universe_asof(cfg, float(args.years))
-    if args.symbols:
-        uni = uni[uni["symbol"].isin([s.upper() for s in args.symbols])]
-
-    benchmark = provider.get_benchmark_ohlcv(int(cfg.data.lookback_days))
-    print(f"Loading {len(uni)} histories...")
-    histories, meta = {}, {}
-    for row in uni.itertuples(index=False):
-        try:
-            histories[row.symbol] = provider.get_ohlcv(
-                row.symbol, int(cfg.data.lookback_days)
-            )
-            meta[row.symbol] = (row.name, row.industry)
-        except Exception:
-            continue
-
-    sector_rs = compute_sector_rs(
-        histories, {s: meta[s][1] for s in histories}, benchmark, int(cfg.sector.rs_period)
+    print("Screening for quality/durability (this fetches deep history per "
+          "shortlisted candidate)...")
+    candidates = screen_compounders(
+        provider, cfg, symbols=args.symbols, years=float(args.years)
     )
-    ctx = FeatureContext(benchmark=benchmark, sector_rs=sector_rs)
-    stack = build_provider_stack(cfg, override_primary=provider)
-    engine = FeatureEngine(stack, cfg)
-    strat = CompounderStrategy(cfg)
-
-    print(f"Screening {len(histories)} symbols for quality/durability...")
-    candidates = []
-    for sym, df in histories.items():
-        name, industry = meta[sym]
-        try:
-            features = engine.compute_symbol(sym, df, ctx, industry=industry)
-            features["name"] = name
-        except Exception:
-            continue
-        res = strat.evaluate(features, ctx=ctx)
-        if res:
-            res["name"] = name
-            candidates.append(res)
-
-    # Step 29: gate the shortlist on a GENUINE weekly Stage 2 classification.
-    # The daily-only stage gate above uses the ordinary scan-depth history
-    # (cfg.data.lookback_days, ~274 sessions) — nowhere near the 150+ WEEKLY
-    # bars classify_stage needs on its own timeframe, so without a deeper
-    # fetch this would silently pass names whose real weekly trend isn't
-    # Stage 2 at all. Only fetched for the (already cheap-gated) shortlist,
-    # not the whole scanned universe — this opt-in deeper fetch is exactly
-    # what data.long_lookback_days exists for (plan 11 step 29).
-    if candidates:
-        from .indicators.engine import compute_snapshot
-        from .narrative import analyze_narrative
-
-        long_days = int(cfg.data.get("long_lookback_days", 2500))
-        print(f"Verifying {len(candidates)} candidate(s) against genuine weekly "
-             "Stage 2 history...")
-        long_benchmark = provider.get_benchmark_ohlcv(long_days)
-        verified = []
-        for c in candidates:
-            sym = c["symbol"]
-            try:
-                long_df = provider.get_ohlcv(sym, long_days)
-                snap = compute_snapshot(histories[sym], benchmark, cfg)
-                result = analyze_narrative(
-                    sym, histories[sym], benchmark, snap, cfg,
-                    long_df=long_df, long_benchmark=long_benchmark,
-                )
-            except Exception:
-                continue
-            weekly_stage = (
-                (result.timeframe_views.get("weekly") or {}).get("stage")
-                if result else None
-            )
-            if weekly_stage == 2:
-                c["weekly_stage_verified"] = True
-                verified.append(c)
-        candidates = verified
-
+    # cli.py's own ranking stays alphabetical -- deliberately NOT sorted by
+    # durability_score, per plan 11 review remediation step 7's split: the
+    # dashboard panel gets the real ranked sort, this CLI's output shape is
+    # unchanged (out of scope here per the no-CLI-changes constraint).
     candidates.sort(key=lambda c: c["symbol"])
 
     bar = "=" * 70
     print(
-        f"\n{bar}\nCompounders screen — {len(candidates)} qualifying symbol(s) "
-        f"of {len(histories)} scanned\n(heuristic screen, not backtested advice — "
-        f"see plan 11 step 28)\n{bar}"
+        f"\n{bar}\nCompounders screen — {len(candidates)} qualifying symbol(s)\n"
+        f"(heuristic screen, not backtested advice — see plan 11 step 28)\n{bar}"
     )
     for c in candidates:
         plan = c["trade_plan"]

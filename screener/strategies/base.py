@@ -64,6 +64,19 @@ class Strategy(ABC):
                          for k in components}
         snap = features["snapshot"]
         b = snap.get("beta")
+        score = {"total": round(total, 2),
+                 "grade": _grade(total),
+                 "components": {k: round(v, 1) for k, v in components.items()},
+                 "weights": weights,
+                 "factor_contributions": contributions}
+
+        # RankingService.rank_candidates sorts on `confidence` -- every
+        # candidate needs it, not just momentum/value (which compute their
+        # own via the same helper before building their dict by hand).
+        from ..scoring.recommender import confidence_score
+
+        confidence = confidence_score(score, snap, trade_plan)
+
         return {
             "symbol": features["symbol"],
             "industry": features.get("industry", ""),
@@ -71,11 +84,8 @@ class Strategy(ABC):
             "strategy": self.name,
             "strategy_label": self.label,
             "horizon": self.horizon,
-            "score": {"total": round(total, 2),
-                      "grade": _grade(total),
-                      "components": {k: round(v, 1) for k, v in components.items()},
-                      "weights": weights,
-                      "factor_contributions": contributions},
+            "score": score,
+            "confidence": confidence,
             "trade_plan": trade_plan,
             "explanation": {"why_selected": why, "possible_risks": risks,
                             "invalidation_level": trade_plan.get("stop_loss")},
@@ -96,8 +106,38 @@ def register(cls: type) -> type:
     return cls
 
 
+def _evidence_enables(name: str, cfg: Config) -> bool:
+    """Plan 11 review remediation step 33 (remedy a'): enablement stays OUT
+    of config entirely -- read from the validation artifact instead, which
+    lives outside `cfg.as_dict()` and so never moves `config_fingerprint`.
+    A strategy this config-disabled counts as enabled anyway only if
+    `auto_validate.auto_enable` is on, it's in `auto_validate.strategies`,
+    and its own artifact is passing/fresh/config-hash-matched
+    (`validation.py::should_auto_enable` — the same four-condition gate,
+    reused rather than re-implemented)."""
+    sconf = cfg.get("strategies")
+    av = sconf.get("auto_validate") if sconf else None
+    if av is None or not bool(av.auto_enable) or name not in list(av.strategies):
+        return False
+    from ..validation import should_auto_enable, validation_path
+
+    path = validation_path(cfg, name)
+    if not path.exists():
+        return False
+    try:
+        import json
+
+        artifact = json.loads(path.read_text())
+    except Exception:
+        return False
+    enabled, _reason = should_auto_enable(artifact, cfg)
+    return enabled
+
+
 def build_strategies(cfg: Config) -> dict[str, Strategy]:
-    """Instantiate strategies enabled in config."""
+    """Instantiate strategies enabled in config -- OR evidence-enabled via
+    `_evidence_enables` when config disables them but `auto_validate.
+    auto_enable` says the holdout gate has passed (step 33's remedy a')."""
     # importing registers them
     from . import (breakout, compounder, intraday, mean_reversion,  # noqa: F401
                    momentum, swing, trend_following, value)
@@ -106,6 +146,7 @@ def build_strategies(cfg: Config) -> dict[str, Strategy]:
     for name, cls in sorted(STRATEGY_REGISTRY.items()):
         entry = sconf.get(name) if sconf else None
         if entry is not None and not bool(entry.enabled):
-            continue
+            if not _evidence_enables(name, cfg):
+                continue
         out[name] = cls(cfg)
     return out

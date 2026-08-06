@@ -43,6 +43,7 @@ def assess_regime(benchmark: pd.DataFrame, cfg,
         "ema50": full["ema50"],
         "ema200": full["ema200"],
         "breadth_pct": full["breadth_pct"],
+        "confidence": full["confidence"],
         "notes": full["notes"],
     }
 
@@ -171,7 +172,7 @@ def compute_sector_rs_enriched(
     benchmark: pd.DataFrame,
     period: int,
     index_fetch_fn=None,
-) -> dict[str, float]:
+) -> tuple[dict[str, float], set[str]]:
     """`compute_sector_rs`'s constituent-derived numbers, overridden with
     REAL NSE-sector-index-based numbers where available (plan 11 step
     32) — a drop-in richer replacement wherever `compute_sector_rs`'s
@@ -181,8 +182,19 @@ def compute_sector_rs_enriched(
 
     `index_fetch_fn` is the provider's `get_index_ohlcv` when the
     'sector_indices' capability is present, else None — old behavior
-    (equal-weight constituent averaging only), unchanged."""
+    (equal-weight constituent averaging only), unchanged.
+
+    Returns `(values, index_sourced)` — `index_sourced` names which keys
+    in `values` came from a genuine NSE sector index rather than
+    constituent averaging (plan 11 review remediation step 20). Without
+    this, a consumer gating on "enough peers to avoid a self-referential
+    score" (the circularity concern that's real for constituent
+    averaging) had no way to tell the two apart, and wrongly applied that
+    gate to index-sourced values too — discarding a valid index number
+    below the peer floor while stating a reason ("sector strength
+    unavailable — only N peer(s)") that was false for that value."""
     base = compute_sector_rs(histories, industries, benchmark, period)
+    index_sourced: set[str] = set()
     if index_fetch_fn is not None:
         from .sector_intelligence import compute_sector_index_rs
 
@@ -201,5 +213,7 @@ def compute_sector_rs_enriched(
         # silently sitting alongside it under a different-cased key.
         lower_to_actual = {k.lower(): k for k in base}
         for industry_lower, val in index_rs.items():
-            base[lower_to_actual.get(industry_lower, industry_lower)] = val
-    return base
+            actual_key = lower_to_actual.get(industry_lower, industry_lower)
+            base[actual_key] = val
+            index_sourced.add(actual_key)
+    return base, index_sourced

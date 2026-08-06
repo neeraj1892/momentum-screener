@@ -59,6 +59,30 @@ def test_quality_durability_score_fails_on_rising_debt_to_equity(cfg):
     assert any("debt/equity rising" in r for r in q["reasons"])
 
 
+def test_quality_durability_score_passes_a_debt_free_company(cfg):
+    """Plan 11 review remediation step 24a: `debt.get(y)` truthiness (not
+    `is not None`) dropped a debt-free year (0.0 is falsy) from de_series
+    entirely -- a company with ZERO debt every year ended up with an EMPTY
+    de_series and was rejected as "debt/equity rising", a fabricated
+    reason for exactly the population this screen exists to find."""
+    financials = _good_financials(total_debt=dict(zip(YEARS, [0.0, 0.0, 0.0, 0.0])))
+    q = quality_durability_score(financials, cfg)
+    assert q["passed"] is True
+    assert any("flat or falling" in r for r in q["reasons"])
+    assert not any("unknown" in r or "rising" in r for r in q["reasons"])
+
+
+def test_quality_durability_score_debt_equity_unknown_below_two_years(cfg):
+    """With fewer than 2 usable debt/equity years, the metric is honestly
+    unknown, not silently passed or fabricated as "rising"."""
+    financials = _good_financials(
+        total_debt={YEARS[0]: 100.0},  # only one usable year
+    )
+    q = quality_durability_score(financials, cfg)
+    assert q["passed"] is False
+    assert any("debt/equity unknown" in r for r in q["reasons"])
+
+
 def test_quality_durability_score_none_with_thin_history(cfg):
     thin = _good_financials(years=YEARS[:2])
     assert quality_durability_score(thin, cfg) is None

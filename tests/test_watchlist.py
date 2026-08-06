@@ -76,6 +76,33 @@ def test_expired_past_invalidate_by(cfg):
     assert r["status"] == "EXPIRED"
 
 
+def test_expired_wins_over_a_crossed_trigger(cfg):
+    """Plan 11 review remediation step 24b: the old precedence checked
+    `crossed` before `invalidate_by`, so an EXPIRED entry that also
+    happened to cross its trigger still fired TRIGGERED (and its desktop
+    notification) — a stale watch silently outliving its own cancel-by
+    date."""
+    df = _df(105.0)  # crosses the 100 trigger...
+    entry = {
+        "symbol": "TEST", "trigger": 100.0,
+        "invalidate_by": "2020-01-01",  # ...but the deadline already passed
+    }
+    r = evaluate_watch(entry, StubProvider(df), cfg)
+    assert r["status"] == "EXPIRED"
+
+
+def test_invalidated_wins_when_close_satisfies_both_conditions(cfg):
+    """An (unusual, but not forbidden) config with `stop` set above
+    `trigger` for a cross_above watch creates a close band where both
+    `crossed` and `invalidated` are true from the same close -- the old
+    precedence checked `crossed` first and would have reported TRIGGERED
+    here."""
+    df = _df(102.0)  # 100 <= 102 <= 105: both crossed and "invalidated"
+    entry = {"symbol": "TEST", "trigger": 100.0, "stop": 105.0}
+    r = evaluate_watch(entry, StubProvider(df), cfg)
+    assert r["status"] == "INVALIDATED"
+
+
 def test_watching_default(cfg):
     df = _df(80.0)
     entry = {"symbol": "TEST", "trigger": 100.0, "stop": 70.0}

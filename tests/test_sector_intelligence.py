@@ -100,6 +100,57 @@ def test_build_sector_table_ranks_and_classifies():
         assert r["quadrant"] in ("leading", "weakening", "lagging", "improving")
 
 
+def test_build_sector_table_excludes_a_short_history_index_and_stays_stable():
+    """Plan 11 review remediation step 24d: pct_short and pct_long used to
+    rank over whichever cohort happened to have that window's data. A
+    sector with only enough history for the SHORT window (not the long
+    one) used to shift every OTHER sector's percentile rank in that
+    window -- their quadrant could flip even though their own returns
+    never changed. Restricting to sectors with BOTH windows fixes this;
+    verify the other two sectors' rows are identical whether the
+    short-history sector is present or absent."""
+    tickers = {
+        "financial services": "^A",
+        "information technology": "^B",
+        "healthcare": "^C",  # only 90 bars -- has the 21d window, not 126d
+    }
+    table = {
+        "^A": _flat_then_move(200, 126, -10.0),
+        "^B": _flat_then_move(200, 126, 15.0),
+        "^C": _flat_then_move(90, 21, 50.0),  # dramatic short-window mover
+    }
+    rows_with = build_sector_table(_stub_fetch(table), tickers=tickers)
+    assert {r["sector"] for r in rows_with} == {"financial services", "information technology"}
+
+    rows_without = build_sector_table(
+        _stub_fetch({k: v for k, v in table.items() if k != "^C"}),
+        tickers={k: v for k, v in tickers.items() if k != "healthcare"},
+    )
+    by_sector_with = {r["sector"]: r for r in rows_with}
+    by_sector_without = {r["sector"]: r for r in rows_without}
+    for sector in ("financial services", "information technology"):
+        assert by_sector_with[sector]["percentile_short"] == by_sector_without[sector]["percentile_short"]
+        assert by_sector_with[sector]["quadrant"] == by_sector_without[sector]["quadrant"]
+
+
+def test_compute_sector_index_rs_fetches_enough_calendar_days_for_the_session_period():
+    """Plan 11 review remediation step 24d: `fetch_fn(ticker, period + 30)`
+    passed CALENDAR days against a TRADING-SESSION count -- a holiday-
+    heavy quarter could return fewer than `period` sessions and silently
+    drop every sector. Pin the actual lookback_days requested."""
+    captured = {}
+
+    def fetch(ticker, lookback_days):
+        captured["lookback_days"] = lookback_days
+        raise LookupError(ticker)  # don't need real data for this test
+
+    benchmark = _flat_then_move(300, 63, 0.0)
+    compute_sector_index_rs(fetch, benchmark, 63, tickers={"financial services": "^A"})
+    # old buggy behaviour was exactly period + 30 == 93
+    assert captured["lookback_days"] > 63 + 30
+    assert captured["lookback_days"] == int(63 * 7 / 5) + 30
+
+
 def test_build_sector_table_empty_when_all_fetches_fail():
     def _boom(ticker, lookback_days):
         raise RuntimeError("network down")

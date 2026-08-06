@@ -4,6 +4,25 @@
 // Depends on a host-page global `fmt(n)` number formatter already being
 // defined before volatilityStory()/earningsStory() are called.
 const GLOSSARY = {
+  // The one-word action the reco analyzer's decision layer resolves to
+  // (specs/recommendation-analyzer-revamp.md). Deliberately plain: this is
+  // the only thing a time-poor reader is expected to act on, so it must read
+  // as an instruction, not as a category. Tranche COUNT is config-driven
+  // (reco_analyzer.decision.tranche_count) so it is never spelled out here —
+  // the card shows the real number alongside.
+  call: {
+    'BUY NOW': 'Buy now',
+    'BUY IN PARTS': 'Buy gradually, in parts',
+    'SELL': 'Sell — get out',
+    'BOOK PARTIAL': 'Sell part, keep the rest',
+    'HOLD': 'Hold — nothing to do',
+    'WAIT': 'Good stock, wait for a lower price',
+    'WATCH': 'Keep an eye on it',
+    'REVIEW': 'Old call — re-check the thesis',
+    'BOOKED': 'Target already hit — nothing to do',
+    'AVOID': 'Avoid for now',
+    'SKIP': 'Skip it',
+  },
   verdict: {
     'Too Late': 'Already ran up — entry looks late',
     'Wait for Pullback': 'Good stock, wait for a dip',

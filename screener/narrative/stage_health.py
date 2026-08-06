@@ -10,7 +10,10 @@ from .evidence import _canonical_rs
 
 
 def _clamp(x: float) -> float:
-    return round(max(0.0, min(100.0, x)), 1)
+    # 5..95, matching evidence.py/opportunity.py/risk.py/waves.py -- caps
+    # cosmetic to keep a false-certain 100/0 off screen (plan 11 review
+    # remediation step 21; index.html's legend already promises this).
+    return round(max(5.0, min(95.0, x)), 1)
 
 
 def _num(snapshot: dict, key: str):

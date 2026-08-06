@@ -62,10 +62,21 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
     no_collapse_year = all(ni.get(y, -1) > 0 for y in years)
 
     debt, equity = financials.get("total_debt", {}), financials.get("total_equity", {})
-    de_series = [debt[y] / equity[y] for y in years if debt.get(y) and equity.get(y)]
+    # `debt.get(y)` truthiness (not `is not None`) dropped a debt-free
+    # year (debt == 0.0 is falsy) from de_series entirely -- a genuinely
+    # debt-free company (every year 0.0) ended up with an EMPTY series
+    # and was rejected as "debt/equity rising", a fabricated reason for
+    # exactly the population this screen exists to find (plan 11 review
+    # remediation step 24a). `equity.get(y)` stays a truthy check: zero
+    # equity is a divide-by-zero, not a meaningful debt-free reading.
+    de_series = [
+        debt[y] / equity[y] for y in years
+        if debt.get(y) is not None and equity.get(y)
+    ]
     # de_series is most-recent-first (years is descending); flat-or-falling
     # means the most recent reading isn't meaningfully above the oldest one.
-    de_flat_or_falling = len(de_series) >= 2 and de_series[0] <= de_series[-1] * 1.05
+    de_unknown = len(de_series) < 2
+    de_flat_or_falling = not de_unknown and de_series[0] <= de_series[-1] * 1.05
 
     reasons: list[str] = []
     passed = True
@@ -94,7 +105,10 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
     else:
         reasons.append(f"profit CAGR {profit_cagr*100:+.1f}%/yr, no collapse year")
 
-    if not de_flat_or_falling:
+    if de_unknown:
+        passed = False
+        reasons.append("debt/equity unknown — fewer than 2 usable years of debt/equity data")
+    elif not de_flat_or_falling:
         passed = False
         reasons.append("debt/equity rising")
     else:
@@ -108,6 +122,111 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
         "revenue_cagr_pct": round(rev_cagr * 100, 1) if rev_cagr is not None else None,
         "profit_cagr_pct": round(profit_cagr * 100, 1) if profit_cagr is not None else None,
     }
+
+
+def durability_score(quality: dict) -> float:
+    """Single ranking scalar (0-100, higher better) from
+    quality_durability_score's already-computed components -- only ever
+    called on a candidate that already passed every gate, so this ranks
+    among winners rather than re-deciding pass/fail (plan 11 review
+    remediation step 7 -- the dashboard panel needs a real sort key; the
+    README's "ranked list" claim was previously alphabetical only)."""
+    roe_consistency = 100 - min((quality.get("roe_std") or 0) * 1000, 100)
+    revenue_growth = min(max(quality.get("revenue_cagr_pct") or 0, 0), 40) / 40 * 100
+    profit_growth = min(max(quality.get("profit_cagr_pct") or 0, 0), 40) / 40 * 100
+    score = 0.4 * roe_consistency + 0.3 * revenue_growth + 0.3 * profit_growth
+    return round(score, 1)
+
+
+def screen_compounders(
+    provider, cfg, symbols: list[str] | None = None, years: float = 5.0
+) -> list[dict]:
+    """Full quality-durability screen, shared by `screener compounders`
+    (cli.py::cmd_compounders, --years default 5) and the web app's
+    post-scan deep-data stage (plan 11 review remediation step 6) so the
+    two surfaces can never drift. Fetches long_lookback_days-deep history
+    per shortlisted candidate to verify a genuine weekly Stage 2 read --
+    callers must run this out of band, never inline in a fast scan."""
+    from ..cli import _universe_asof
+    from ..core.features import FeatureContext, FeatureEngine
+    from ..data.providers import build_provider_stack
+    from ..regime import compute_sector_rs
+
+    uni = _universe_asof(cfg, years)
+    if symbols:
+        uni = uni[uni["symbol"].isin([s.upper() for s in symbols])]
+
+    benchmark = provider.get_benchmark_ohlcv(int(cfg.data.lookback_days))
+    histories, meta = {}, {}
+    for row in uni.itertuples(index=False):
+        try:
+            histories[row.symbol] = provider.get_ohlcv(
+                row.symbol, int(cfg.data.lookback_days)
+            )
+            meta[row.symbol] = (row.name, row.industry)
+        except Exception:
+            continue
+
+    sector_rs = compute_sector_rs(
+        histories, {s: meta[s][1] for s in histories}, benchmark, int(cfg.sector.rs_period)
+    )
+    from ..shareholding import load_shareholding
+
+    ctx = FeatureContext(
+        benchmark=benchmark, sector_rs=sector_rs, shareholding=load_shareholding()
+    )
+    stack = build_provider_stack(cfg, override_primary=provider)
+    engine = FeatureEngine(stack, cfg)
+    strat = CompounderStrategy(cfg)
+
+    candidates = []
+    for sym, df in histories.items():
+        name, industry = meta[sym]
+        try:
+            features = engine.compute_symbol(sym, df, ctx, industry=industry)
+            features["name"] = name
+        except Exception:
+            continue
+        res = strat.evaluate(features, ctx=ctx)
+        if res:
+            res["name"] = name
+            candidates.append(res)
+
+    # Gate the shortlist on a GENUINE weekly Stage 2 classification (plan 11
+    # step 29) -- the daily-only stage gate above uses the ordinary
+    # scan-depth history, nowhere near the 150+ weekly bars classify_stage
+    # needs on its own timeframe. Only fetched for the (already cheap-gated)
+    # shortlist, not the whole scanned universe.
+    if candidates:
+        from ..indicators.engine import compute_snapshot
+        from ..narrative import analyze_narrative
+
+        long_days = int(cfg.data.get("long_lookback_days", 2500))
+        long_benchmark = provider.get_benchmark_ohlcv(long_days)
+        verified = []
+        for c in candidates:
+            sym = c["symbol"]
+            try:
+                long_df = provider.get_ohlcv(sym, long_days)
+                snap = compute_snapshot(histories[sym], benchmark, cfg)
+                result = analyze_narrative(
+                    sym, histories[sym], benchmark, snap, cfg,
+                    long_df=long_df, long_benchmark=long_benchmark,
+                )
+            except Exception:
+                continue
+            weekly_stage = (
+                (result.timeframe_views.get("weekly") or {}).get("stage")
+                if result else None
+            )
+            if weekly_stage == 2:
+                c["weekly_stage_verified"] = True
+                verified.append(c)
+        candidates = verified
+
+    for c in candidates:
+        c["durability_score"] = durability_score(c["quality"])
+    return candidates
 
 
 def ocf_pat_check(fundamentals_raw: dict, financials: dict, cfg) -> tuple[bool, float | None]:
@@ -162,6 +281,23 @@ class CompounderStrategy(Strategy):
             int(cfg.universe.max_circuit_days),
         )
         if not ok:
+            return None
+
+        # Promoter pledge veto (plan 11 review remediation step 22e,
+        # decision 5): this screen deliberately skips filters/risk.py::
+        # risk_vetoes entirely (see class docstring -- those vetoes target
+        # momentum blow-offs, which would wrongly disqualify a real
+        # compounder), so wiring risk_vetoes wouldn't reach this screen.
+        # Pledge risk is orthogonal to that rationale and arguably matters
+        # MORE for a multi-year hold -- checked directly instead.
+        from ..shareholding import DEFAULT_PLEDGE_VETO_THRESHOLD_PCT, pledge_veto
+
+        pledge_threshold = float(
+            cfg.get("shareholding", {}).get(
+                "pledge_veto_threshold_pct", DEFAULT_PLEDGE_VETO_THRESHOLD_PCT
+            )
+        )
+        if pledge_veto(features.get("shareholding"), pledge_threshold):
             return None
 
         stage_info = features.get("stage")

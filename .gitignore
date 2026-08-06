@@ -10,3 +10,11 @@ recommendations.json
 calibration.json
 config.user.yaml
 earnings.csv
+*.yaml.lock
+*.json.lock
+watchlist.yaml
+positions.yaml
+shareholding.csv
+narrative_backtest.json
+strategy_validation_*.json
+*.patch

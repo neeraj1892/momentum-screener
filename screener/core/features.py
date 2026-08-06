@@ -85,6 +85,16 @@ class FeatureContext:
     benchmark: pd.DataFrame
     breadth_pct: float | None = None
     sector_rs: dict = field(default_factory=dict)
+    # Which sector_rs keys came from a genuine NSE sector index rather
+    # than constituent averaging (plan 11 review remediation step 20) —
+    # lets a consumer skip the "not enough peers" circularity gate for
+    # values that were never self-referential in the first place.
+    sector_rs_index_sourced: frozenset[str] = frozenset()
+    # {SYMBOL: {"promoter_pct":, "pledged_pct":, "as_of":}} from
+    # shareholding.csv, or {} if the file doesn't exist (plan 11 review
+    # remediation step 22e/decision 5) -- loaded once per scan, not
+    # per-symbol.
+    shareholding: dict = field(default_factory=dict)
     regime: dict = field(default_factory=dict)
     fii_dii_flows: dict | None = None
     # period -> every scanned symbol's raw rs_{p}d this run, for IBD-style RS
@@ -123,13 +133,13 @@ class FeatureEngine:
             if "sector_indices" in self.stack.capabilities
             else None
         )
-        sector_rs = (
+        sector_rs, sector_rs_index_sourced = (
             compute_sector_rs_enriched(
                 histories, industries, benchmark, int(self.cfg.sector.rs_period),
                 index_fetch_fn,
             )
             if histories
-            else {}
+            else ({}, set())
         )
         regime = MarketRegimeEngine(self.cfg).classify(benchmark, breadth)
         fii_dii = None
@@ -142,10 +152,14 @@ class FeatureEngine:
         from ..regime import apply_fii_dii_tilt
 
         regime = apply_fii_dii_tilt(regime, fii_dii, self.cfg)
+        from ..shareholding import load_shareholding
+
         return FeatureContext(
             benchmark=benchmark,
             breadth_pct=breadth,
             sector_rs=sector_rs,
+            sector_rs_index_sourced=frozenset(sector_rs_index_sourced),
+            shareholding=load_shareholding(),
             regime=regime,
             fii_dii_flows=fii_dii,
         )
@@ -195,6 +209,8 @@ class FeatureEngine:
                 for p in list(self.cfg.momentum.rs_periods)
             },
             "sector_strength": ctx.sector_rs.get(industry),
+            "sector_strength_index_sourced": industry in ctx.sector_rs_index_sourced,
+            "shareholding": ctx.shareholding.get(symbol),
         }
         features["stage"] = (
             classify_stage(df, snap, self.cfg) if "stage" in self.available else None

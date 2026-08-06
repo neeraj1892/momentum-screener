@@ -62,6 +62,29 @@ def test_parabolic_veto(cfg, benchmark):
     assert any("parabolic" in v or "extended" in v for v in vetoes)
 
 
+def test_risk_vetoes_pledge_veto_names_level_and_as_of(cfg, uptrend, benchmark):
+    """Plan 11 review remediation step 22e/decision 5: before this,
+    filters/risk.py::risk_vetoes never consulted shareholding.csv at all
+    -- the pledge veto reached only the Reco Analyzer, so a 40%-pledged
+    promoter stock could still be a top momentum pick. `shareholding_row`
+    is optional and defaults to None, so every existing call site is
+    unaffected unless it opts in."""
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    row = {"promoter_pct": 60.0, "pledged_pct": 40.0, "as_of": "2026-06-30"}
+    vetoes = risk_vetoes(uptrend, snap, cfg, shareholding_row=row)
+    pledge_reasons = [v for v in vetoes if "pledge" in v]
+    assert len(pledge_reasons) == 1
+    assert "40%" in pledge_reasons[0]
+    assert "2026-06-30" in pledge_reasons[0]
+
+
+def test_risk_vetoes_no_pledge_veto_when_below_threshold_or_absent(cfg, uptrend, benchmark):
+    snap = compute_snapshot(uptrend, benchmark, cfg)
+    low_row = {"promoter_pct": 60.0, "pledged_pct": 5.0, "as_of": "2026-06-30"}
+    assert not [v for v in risk_vetoes(uptrend, snap, cfg, shareholding_row=low_row) if "pledge" in v]
+    assert not [v for v in risk_vetoes(uptrend, snap, cfg, shareholding_row=None) if "pledge" in v]
+
+
 def test_fundamental_score_good_vs_bad(cfg):
     good = {
         "roe": 0.22,
@@ -136,6 +159,20 @@ def test_quarterly_earnings_summary_yoy():
 def test_quarterly_earnings_summary_none_when_no_data():
     assert quarterly_earnings_summary(None) is None
     assert quarterly_earnings_summary({}) is None
+
+
+def test_quarterly_earnings_summary_prefers_total_revenue_over_decoy():
+    """Plan 11 review remediation step 13: this find_row closure shares
+    derived.py's needle-precedence bug per its own docstring ("copied
+    from" there) -- a decoy cost-of-revenue row must not win over the real
+    Total Revenue row."""
+    qf = {
+        "Reconciled Cost Of Revenue": {"2026-06-30": 9999.0, "2025-06-30": 9999.0},
+        "Total Revenue": {"2026-06-30": 1200.0, "2025-06-30": 1000.0},
+        "Net Income": {"2026-06-30": 200.0, "2025-06-30": 150.0},
+    }
+    qr = quarterly_earnings_summary(qf)
+    assert qr["revenue_yoy_pct"] == 20.0
 
 
 def test_quarterly_earnings_summary_labels_qoq_fallback_explicitly(cfg):
@@ -266,18 +303,40 @@ def test_composite_score_redistributes_weight_when_fundamentals_unavailable(
         assert without_fund["weights"][k] == pytest.approx(expected)
 
 
-def test_composite_score_same_scale_across_scan_backtest_calibrate_call_shapes(
+def test_composite_score_backtest_and_calibrate_agree_when_both_omit_fundamentals(
     cfg, uptrend, benchmark
 ):
-    """momentum.py (scan), backtest/engine.py, and calibration.py all call
-    composite_score with fund={} whenever fundamentals are unavailable
-    (calibration.py always does, structurally). With fundamentals equally
-    absent, all three call shapes must land on the identical score."""
+    """Plan 11 review remediation step 26: the old version hand-constructed
+    three calls with byte-identical arguments (`None, None, None` vs
+    `universe_rs_values=None` vs all-omitted) and asserted they matched --
+    an f(x)==f(x)==f(x) tautology that can never fail. `backtest/engine.py`
+    and `calibration.py` both call `composite_score` with `fund={}`,
+    `industry=""` and no sector/delivery data, by design (fundamentals
+    genuinely aren't available in either replay) -- they must agree with
+    each other on the SAME window. `momentum.py`'s real scan call, by
+    contrast, DOES pass real fund/industry/sector data when available, so
+    it must diverge once that data is non-trivial -- proving the richer
+    scan-path inputs actually reach the scorer, not just that the pure
+    function is deterministic."""
     snap = compute_snapshot(uptrend, benchmark, cfg)
-    scan_style = composite_score(uptrend, snap, {}, "", cfg, None, None, None)
+
+    # Verbatim degenerate call shape both backtest/engine.py:211 and
+    # calibration.py:75 use.
     backtest_style = composite_score(uptrend, snap, {}, "", cfg, universe_rs_values=None)
     calibrate_style = composite_score(uptrend, snap, {}, "", cfg)
-    assert scan_style == backtest_style == calibrate_style
+    assert backtest_style == calibrate_style
+
+    # momentum.py's real scan call shape (strategies/momentum.py:82-90),
+    # with genuinely present fundamentals/industry/sector data -- must
+    # move the score away from the degenerate calls above.
+    scan_style = composite_score(
+        uptrend, snap,
+        {"pe": 18.0, "roe": 0.18, "profit_margin": 0.12, "operating_cash_flow": 1e9,
+         "eps_growth": 0.08, "revenue_growth": 0.07, "debt_to_equity_pct": 30.0,
+         "institutional_holding": 0.25},
+        "Information Technology", cfg, sector_rs_pct=5.0,
+    )
+    assert scan_style != calibrate_style
 
 
 def test_trade_plan_geometry(cfg, uptrend, benchmark):
@@ -312,11 +371,22 @@ def test_trade_plan_entry_is_buy_stop_trigger_when_not_yet_broken_out(cfg, bench
 
 
 def test_trade_plan_entry_is_immediate_once_already_broken_out(cfg, uptrend, benchmark):
+    """Plan 11 review remediation step 26: the whole body used to be
+    wrapped in `if snap["close"] >= plan["breakout_confirmation"]:`, which
+    is False for the deterministic `uptrend` fixture -- zero assertions
+    ever executed. `uptrend` is a seeded, deterministic fixture whose
+    close IS its own 20-day high (it's a smooth, continuous grind with no
+    pullback for the breakout level to sit above), so this is asserted
+    unconditionally rather than gated behind a condition that can silently
+    stop testing anything."""
     snap = compute_snapshot(uptrend, benchmark, cfg)
     plan = build_trade_plan(uptrend, snap, cfg)
-    if snap["close"] >= plan["breakout_confirmation"]:
-        assert plan["already_triggered"] is True
-        assert plan["entry"] == plan["current_price"]
+    # breakout_confirmation is rounded for display; already_triggered is
+    # computed from the unrounded close/20-day-high, so compare with a
+    # tolerance covering that rounding rather than the rounded field itself.
+    assert snap["close"] >= plan["breakout_confirmation"] - 0.01
+    assert plan["already_triggered"] is True
+    assert plan["entry"] == plan["current_price"]
 
 
 def test_confidence_bounds(cfg, uptrend, benchmark):

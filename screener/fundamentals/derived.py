@@ -32,14 +32,28 @@ from __future__ import annotations
 
 
 def _find_row(stmt: dict | None, *needles: str) -> dict | None:
-    """Same defensive substring match as `fundamentals/engine.py`'s
-    `quarterly_earnings_summary.find_row` — yfinance's exact row labels
-    have shifted across versions/tickers."""
+    """Needle-precedence match against yfinance's row labels (which have
+    shifted across versions/tickers, hence matching by substring at all).
+    Needles loop OUTER so the caller's priority order actually wins, and
+    each needle is tried as an EXACT (lowercased) label match before any
+    needle falls back to substring -- the previous keys-outer/needles-
+    inner loop returned the first key matching ANY needle regardless of
+    priority, so on real yfinance statements revenue resolved to
+    'Reconciled Cost Of Revenue' (not 'Total Revenue') and ebit resolved to
+    'Normalized Ebitda' (not 'Ebit', since "ebit" is a literal substring of
+    "ebitda") -- silently wrong on every real symbol (plan 11 review
+    remediation step 13). Order needles from most-specific to a bare
+    fallback last."""
     if not stmt:
         return None
-    for key, row in stmt.items():
-        if any(n in key.lower() for n in needles):
-            return row
+    lower_to_row = {key.lower(): row for key, row in stmt.items()}
+    for n in needles:
+        if n in lower_to_row:
+            return lower_to_row[n]
+    for n in needles:
+        for key, row in stmt.items():
+            if n in key.lower():
+                return row
     return None
 
 

@@ -10850,3 +10850,2033 @@
 - 7429e0d Add `screener stage` CLI command (Phase 4 of plan 05)
 
 ---
+
+## 2026-08-05T15:28:04.152Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.gitignore`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `config.user.yaml.lock`
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `recommendations.json.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T15:28:10.713Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `config.user.yaml.lock`
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `recommendations.json.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T15:30:57.813Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `config.user.yaml.lock`
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `recommendations.json.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T16:11:03.989Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T16:11:18.948Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T16:13:03.669Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-05T16:14:28.835Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `positions.yaml.lock`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:02:34.663Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:02:40.070Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:02:51.716Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:02:59.208Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:03:18.993Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:12:46.356Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:12:52.087Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:12:56.839Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:13:02.667Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:13:07.991Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---
+
+## 2026-08-06T05:13:13.589Z
+
+### Files Changed
+**Created:**
+- `.state_tmp/`
+- `data/niftytotalmarket_snapshot.csv`
+- `earnings.csv.lock`
+- `screener/recoanalyzer/decision.py`
+- `screener/reporting/churn.py`
+- `specs/`
+- `tests/narrative/test_cross_symbol_resolution.py`
+- `tests/test_auto_validate.py`
+- `tests/test_index_html_css.py`
+- `tests/test_pick_stability.py`
+- `tests/test_pipeline_sizing.py`
+- `tests/test_pipeline_strategy_coverage.py`
+- `tests/test_pledge_veto_wiring.py`
+- `tests/test_reco_decision.py`
+- `tests/test_strategy_breakout.py`
+- `tests/test_trade_plan_basis.py`
+- `watchlist.example.yaml`
+**Modified:**
+- `.claude/settings.local.json`
+- `.gitignore`
+- `CHANGES_LOG.md`
+- `README.md`
+- `config.yaml`
+- `positions.example.yaml`
+- `positions.yaml`
+- `screener/cli.py`
+- `screener/core/features.py`
+- `screener/core/portfolio.py`
+- `screener/core/utils.py`
+- `screener/data/universe.py`
+- `screener/data/yfinance_provider.py`
+- `screener/filters/risk.py`
+- `screener/fundamentals/derived.py`
+- `screener/fundamentals/engine.py`
+- `screener/monitor.py`
+- `screener/narrative/__init__.py`
+- `screener/narrative/compose.py`
+- `screener/narrative/confidence.py`
+- `screener/narrative/confluence.py`
+- `screener/narrative/evidence.py`
+- `screener/narrative/risk.py`
+- `screener/narrative/stage_health.py`
+- `screener/narrative/validate.py`
+- `screener/narrative/waves.py`
+- `screener/pipeline.py`
+- `screener/recoanalyzer/engine.py`
+- `screener/regime.py`
+- `screener/registry.py`
+- `screener/scoring/recommender.py`
+- `screener/scoring/services.py`
+- `screener/sector_intelligence.py`
+- `screener/shareholding.py`
+- `screener/strategies/base.py`
+- `screener/strategies/breakout.py`
+- `screener/strategies/compounder.py`
+- `screener/strategies/momentum.py`
+- `screener/validation.py`
+- `screener/watchlist.py`
+- `screener/web/app.py`
+- `screener/web/settings.py`
+- `screener/web/state.py`
+- `screener/web/static/index.html`
+- `screener/web/static/plain.js`
+- `screener/web/static/reco.html`
+- `tests/conftest.py`
+- `tests/narrative/test_honesty_invariants.py`
+- `tests/narrative/test_long_lookback.py`
+- `tests/narrative/test_risk.py`
+- `tests/test_compounder.py`
+- `tests/test_consolidation.py`
+- `tests/test_fii_dii_tilt.py`
+- `tests/test_filters_scoring.py`
+- `tests/test_fundamentals_derived.py`
+- `tests/test_golden_ranking.py`
+- `tests/test_monitor.py`
+- `tests/test_portfolio.py`
+- `tests/test_recoanalyzer.py`
+- `tests/test_regime_value.py`
+- `tests/test_sector_intelligence.py`
+- `tests/test_settings.py`
+- `tests/test_shareholding.py`
+- `tests/test_trade_today.py`
+- `tests/test_validation.py`
+- `tests/test_watchlist.py`
+- `tests/test_web.py`
+- `tests/test_web_state.py`
+**Deleted:**
+- `latest-changes-new.patch`
+- `latest-changes.patch`
+- `watchlist.yaml`
+- `watchlist.yaml.lock`
+
+### Open Follow-ups
+- `CHANGES_LOG.md`: ponytail: per-mode top-N is a simple slice, revisit only if picks-per-mode needs independent configurability
+- `CHANGES_LOG.md`: ponytail:` approximation in code.
+- `CHANGES_LOG.md`: ponytail: 4-leaf decision tree, literature priors not fitted thresholds;
+- `CHANGES_LOG.md`: ponytail: literature-priors thresholds, same spirit as the parent
+- `CHANGES_LOG.md`: ponytail:` comment,
+- `CHANGES_LOG.md`: ponytail:` comment covers them.
+- `CHANGES_LOG.md`: ponytail:` perf shortcut if taken.)
+
+### Recent Commits
+- 3d5d8ae WIP checkpoint before applying patch chain
+- 37c2fb9 Add stage analysis picks and market narrative engine
+- b8815c5 Make the dashboard's Stage analysis section always-visible, near the top
+- 78122c1 Wire stage analysis into the web dashboard
+- 3e5410a Fix stage classifier: don't let a stray swing point override a falling MA
+
+---

@@ -132,10 +132,10 @@
   <span id="scan-status-badge" class="badge n"></span>
   <button id="btn-reuse" class="ghost" style="display:none" onclick="reuseLastScan()"></button>
 </div>
+<div class="sub" id="regime-warning"></div>
 
 <h2 title="NSE sectoral indices ranked against each other over three lookback windows (21/63/126 sessions) — rank change between the shortest and longest window classifies each sector into a standard rotation quadrant (plan 11 step 32)">Sector rotation</h2>
 <div id="sector-table"></div>
-<div class="sub" id="regime-warning"></div>
 
 <div id="settings-panel" style="display:none">
   <h2>Settings</h2>
@@ -194,6 +194,14 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
 <h2>Value picks</h2>
 <div id="picks-value"></div>
 
+<div id="picks-extra"></div>
+
+<h2 title="Multi-year quality-durability screen for the long-term core book — ROE consistency, clean growth, flat-or-falling leverage, cash-quality of earnings">Compounders</h2>
+<div class="sub">(heuristic screen, not backtested advice) &middot;
+<button class="ghost" onclick="runCompounders()">Run screen</button>
+<span id="comp-status-badge" class="badge n"></span></div>
+<div id="compounders"></div>
+
 <h2 title="Stan Weinstein's 4-stage chart classification, applied to every scanned symbol">Stage analysis</h2>
 <div class="legend">
   <b>Stages:</b> 1 Basing (forming a base, no trend yet) · 2 Advancing (established uptrend — buy zone) ·
@@ -240,7 +248,8 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
   are highlighted and a conflict note explains it — that divergence is honest signal, not an error.<br>
   <b>Stage Health (0-100, comparable across stocks):</b> Stage Health — MA slope agrees with the stage and the move
   is sane. Trend Quality — impulses outrun corrections. Base Quality — tight, coiled base. Accumulation — volume/OBV/RS
-  point to buying. Distribution Risk — the inverse. Breakout Readiness — coiled near the highs on rising volume.<br>
+  point to buying. Distribution Risk — the inverse. Breakout Readiness — coiled near the highs on rising volume.
+  Pullback Quality — a corrective leg that's shallow against the prior impulse, above a rising 150-day MA, on drying-up volume.<br>
   <b>Scores (0-100):</b> Confluence — how well monthly/weekly/daily timeframes agree. Evidence — bullish vs. bearish
   balance; above 50 leans bullish. Narrative — blended overall quality. Risk — inverse of Narrative.<br>
   <b>Wave:</b> a heuristic read of the current leg — "impulse" = larger trend-aligned move; "corrective" = smaller
@@ -285,6 +294,7 @@ EXPIRED once the cancel-by date passes without a trigger.</div>
     <option value="sh_accumulation_score">Sort: Accumulation</option>
     <option value="sh_distribution_risk">Sort: Distribution Risk</option>
     <option value="sh_breakout_readiness">Sort: Breakout Readiness</option>
+    <option value="sh_pullback_quality">Sort: Pullback Quality</option>
   </select>
 </div>
 <div id="narrative"></div>
@@ -450,7 +460,7 @@ function renderTradeToday(tt) {
 function renderSectorTable(rows) {
   const el = $('sector-table');
   if (!rows || !rows.length) { el.innerHTML = '<div class="empty">No sector data yet (run a scan).</div>'; return; }
-  const quadrantClass = { leading: 'BOOK', weakening: 'amber', lagging: 'EXIT', improving: 'HOLD' };
+  const quadrantClass = { leading: 'BOOK', weakening: 'WARN', lagging: 'EXIT', improving: 'HOLD' };
   const body = rows.map(r => {
     const cls = quadrantClass[r.quadrant] || '';
     return `<tr>
@@ -512,7 +522,7 @@ async function load() {
   renderPositions(s.monitor, s.positions_raw);
   loadPortfolio();
   renderWatchlist(s.watchlist_results, s.watchlist_raw);
-  renderPicks(s.picks);
+  renderPicks(s.picks, s.enabled_strategies, s.unvalidated_strategies);
   lastStageBuckets = s.stage_buckets || {};
   renderStage();
   lastNarrativeIndex = s.narrative_index || {};
@@ -523,6 +533,7 @@ async function load() {
   checkScanStatus();
   loadScanHistory();
   checkNarrativeBacktestStatus();
+  checkCompoundersStatus();
   return s;
 }
 
@@ -584,7 +595,7 @@ function renderHeldPullbacks(opportunities) {
   const el = $('held-pullbacks');
   if (!opportunities || !opportunities.length) { el.innerHTML = ''; return; }
   el.innerHTML = opportunities.map(o =>
-    `<div class="card" style="border-left:3px solid var(--green);padding:8px 12px;margin-bottom:6px">` +
+    `<div class="narr-card" style="border-left:3px solid var(--green);padding:8px 12px;margin-bottom:6px">` +
     `<b>${o.symbol}</b> — Add on Pullback <span class="reasons">(you hold this)</span>` +
     (o.narrative_text ? `<div class="reasons">${o.narrative_text}</div>` : '') +
     `</div>`
@@ -633,7 +644,8 @@ function renderPositions(rows, raw) {
         `<span style="color:var(--dim)" title="not set — using the default of entry +8% since this position has no explicit target">₹${fmt(r.target)} (default)</span>`}</td>
       <td>${heldCell}</td>
       <td class="reasons">${(r.reasons||[]).join('<br>')}</td>
-      <td><button class="ghost" title="record the sale and move to your closed-trade ledger" onclick="sellPos('${sym}')">I sold this</button>
+      <td>${r.verdict==='BOOK HALF'?`<button class="ghost" title="record the partial exit so the monitor stops repeating BOOK HALF and trails the remainder instead" onclick="bookHalf('${sym}')">Book half</button>`:''}
+          <button class="ghost" title="record the sale and move to your closed-trade ledger" onclick="sellPos('${sym}')">I sold this</button>
           <button class="del" title="remove (mistake) — no ledger entry" onclick="delPos('${sym}')">✕</button></td>
     </tr>`;
   }
@@ -716,13 +728,28 @@ async function delWatch(id) {
 }
 
 const PICK_COLS =['#','Stock','Grade','Price','Buy zone','Stop','T1 / T2','Upside','R:R','Exit window','Shares','Amount ₹','You risk ₹',''];
+const STRATEGY_LABEL = {
+  momentum: 'Momentum picks', value: 'Value picks', swing: 'Swing picks',
+  breakout: 'Breakout picks', mean_reversion: 'Mean-reversion picks',
+  trend_following: 'Trend-following picks', intraday: 'Next-day bracket picks',
+};
 const MODE_EMPTY = {
   momentum: 'No momentum picks this scan — no stock is showing strong enough trend/relative strength right now.',
   value: 'No value picks this scan — either no stock is cheap enough on the quality/valuation screen right now, or fundamentals data is unavailable.',
+  swing: 'No swing picks this scan — no stock showed a qualifying pullback-to-20EMA setup right now.',
+  breakout: 'No breakout picks this scan — no stock cleared the base-breakout setup right now.',
+  mean_reversion: 'No mean-reversion picks this scan — no stock showed a qualifying oversold-bounce setup right now.',
+  trend_following: 'No trend-following picks this scan — no stock had an established enough trend right now.',
+  intraday: 'No next-day bracket setups this scan.',
 };
 const MODE_LEAD = {
   momentum: 'This stock is trending up strongly and outperforming the market.',
   value: 'This stock looks cheap relative to its quality and financials.',
+  swing: 'This stock pulled back to its 20-day EMA and reclaimed it — a shallow-dip setup.',
+  breakout: 'This stock is breaking out of a base near its 52-week high.',
+  mean_reversion: 'This stock is oversold and showing signs of a bounce.',
+  trend_following: 'This stock is in an established trend with room to keep running.',
+  intraday: 'Next-morning bracket order derived from end-of-day signals.',
 };
 
 function pickTableHeader() {
@@ -730,20 +757,21 @@ function pickTableHeader() {
     `<th${COL_HELP[c] ? ` title="${COL_HELP[c]}"` : ''}>${c}</th>`).join('') + '</tr>';
 }
 
-function renderPicksMode(mode, picks) {
-  const containerId = mode === 'value' ? 'picks-value' : 'picks-momentum';
-  const filtered = (picks || []).filter(p => p.mode === mode);
+function renderPicksMode(strategy, picks, containerId) {
+  const filtered = (picks || []).filter(p => p.strategy === strategy);
   if (!filtered.length) {
-    $(containerId).innerHTML = `<div class="empty">${MODE_EMPTY[mode]}</div>`;
+    $(containerId).innerHTML =
+      `<div class="empty">${MODE_EMPTY[strategy] || `No ${strategy} picks this scan.`}</div>`;
     return;
   }
   let h = '<table>' + pickTableHeader();
   filtered.forEach((p,i)=>{
     const t = p.trade_plan;
-    const id = 'pick' + mode + i;
+    const id = 'pick' + strategy + i;
+    const badgeCls = strategy === 'value' ? 'BOOK' : 'HOLD';
     h += `<tr>
-      <td>${i+1}</td>
-      <td><b>${p.symbol}</b> ${p.mode==='value'?'<span class="badge BOOK">VALUE</span>':(p.mode==='momentum'?'<span class="badge HOLD">MOMENTUM</span>':'')}<br><span class="reasons">${p.name||''}</span></td>
+      <td>${i+1}${(p.tied_with&&p.tied_with.length)?'<span class="reasons" title="scores are within the tie band — this order is not a real ranking">=</span>':''}</td>
+      <td><b>${p.symbol}</b> <span class="badge ${badgeCls}">${strategy.replace(/_/g,' ').toUpperCase()}</span><br><span class="reasons">${p.name||''}</span>${(p.tied_with&&p.tied_with.length)?`<br><span class="reasons">tied with ${p.tied_with.map(esc).join(', ')} — too close to rank apart</span>`:''}</td>
       <td><b style="font-size:16px">${p.score.grade||''}</b><br><span class="reasons">${p.score.total}</span></td>
       <td>₹${fmt(t.current_price)}<br><span class="reasons">as of ${t.as_of}</span></td>
       <td>₹${fmt(t.buy_zone[0])}–${fmt(t.buy_zone[1])}</td>
@@ -761,7 +789,7 @@ function renderPicksMode(mode, picks) {
     <tr id="chartrow-${id}" style="display:none"><td></td><td colspan="13"><div id="chart-${id}" style="height:280px"></div></td></tr>
     <tr><td></td><td colspan="13">
       <details><summary class="reasons">details</summary>
-        <div class="reasons">${MODE_LEAD[p.mode]||''}</div>
+        <div class="reasons">${MODE_LEAD[strategy]||''}</div>
         <div class="reasons">${(p.explanation.why_selected||[]).slice(0,3).map(reasonText).join(' · ')}</div>
         <div class="reasons">${factorLine(p)}</div>
         <div class="reasons">${evLine(p)}</div>
@@ -772,9 +800,33 @@ function renderPicksMode(mode, picks) {
   $(containerId).innerHTML = h + '</table>';
 }
 
-function renderPicks(picks) {
-  renderPicksMode('momentum', picks);
-  renderPicksMode('value', picks);
+function ensureExtraPicksSection(strategy, unvalidated) {
+  const label = STRATEGY_LABEL[strategy] || `${strategy.replace(/_/g,' ')} picks`;
+  const badge = unvalidated
+    ? ' <span class="badge EXIT" title="No holdout backtest evidence yet — trade with reduced size, or paper-trade first.">UNVALIDATED</span>'
+    : '';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `<h2>${label}${badge}</h2><div id="picks-${strategy}"></div>`;
+  $('picks-extra').appendChild(wrap);
+}
+
+function renderPicks(picks, enabledStrategies, unvalidatedStrategies) {
+  renderPicksMode('momentum', picks, 'picks-momentum');
+  renderPicksMode('value', picks, 'picks-value');
+
+  // One section per additional enabled strategy, driven by data rather than
+  // a hardcoded literal -- so a swing (or any newly-enabled) candidate is
+  // never silently dropped. Rebuilt from scratch each load so a strategy
+  // that's since been disabled loses its section entirely, rather than
+  // showing a stale empty-state line.
+  $('picks-extra').innerHTML = '';
+  const unvalidated = unvalidatedStrategies || [];
+  (enabledStrategies || [])
+    .filter(s => s !== 'momentum' && s !== 'value')
+    .forEach(strategy => {
+      ensureExtraPicksSection(strategy, unvalidated.includes(strategy));
+      renderPicksMode(strategy, picks, 'picks-' + strategy);
+    });
 }
 
 function factorLine(p) {
@@ -900,20 +952,28 @@ function onNarrStageFilter(v) { narrStageFilter = v; renderNarrative(); }
 function onNarrActionFilter(v) { narrActionFilter = v; renderNarrative(); }
 function onNarrSortKey(key) { narrSort = { key, dir: -1 }; renderNarrative(); }
 
-const _chip = (label, word) => {
+const _chip = (label, word, basis) => {
   const cls = word === 'Uptrend' ? 'up' : (word === 'Downtrend' ? 'down' : '');
   const display = (!word || word === 'Unknown') ? 'insufficient history' : word;
-  return `<span class="chip">${label}: <span class="${cls}">${display}</span></span>`;
+  // basis: "daily-derived" means this timeframe fell back to the ordinary
+  // ~400-day daily history resampled thin, not a genuine deeper read --
+  // labelled so it can never masquerade as the real thing (plan 11
+  // review remediation step 27).
+  const basisTag = basis === 'daily-derived'
+    ? ' <span class="heuristic-tag" title="No long-history fetch backed this read yet -- it is the daily chart resampled thin, not a genuine monthly read.">daily-derived</span>'
+    : '';
+  return `<span class="chip">${label}: <span class="${cls}">${display}</span>${basisTag}</span>`;
 };
 
 function renderNarrative() {
   const idx = lastNarrativeIndex || {};
-  // flatten the six stage-health metrics to top-level keys so they're sortable
+  // flatten the seven stage-health metrics to top-level keys so they're sortable
   let rows = Object.keys(idx).map(sym => {
     const n = idx[sym], sh = n.stage_health || {};
     return { ...n, sh_stage_health: sh.stage_health, sh_trend_quality: sh.trend_quality,
       sh_base_quality: sh.base_quality, sh_accumulation_score: sh.accumulation_score,
-      sh_distribution_risk: sh.distribution_risk, sh_breakout_readiness: sh.breakout_readiness };
+      sh_distribution_risk: sh.distribution_risk, sh_breakout_readiness: sh.breakout_readiness,
+      sh_pullback_quality: sh.pullback_quality };
   });
   if (narrSearch) rows = rows.filter(n => (n.symbol||'').toLowerCase().includes(narrSearch));
   if (narrRatingFilter) rows = rows.filter(n => n.rating === narrRatingFilter);
@@ -955,7 +1015,7 @@ function renderNarrative() {
         <span class="reasons" title="as of ${n.as_of||''}">₹${fmt(n.current_price)}</span>
       </div>
       <div class="chips${n.trend_aligned?'':' diverge'}">
-        ${_chip('Long-term', n.trend_long)}
+        ${_chip('Long-term', n.trend_long, n.trend_long_basis)}
         ${_chip('Intermediate', n.trend_intermediate)}
         ${_chip('Short-term', n.trend_short)}
       </div>
@@ -972,13 +1032,13 @@ function renderNarrative() {
         <span><b>Next scenario:</b> ${top?`${top.name} (${fmt(top.probability)}%)`:'—'}</span>
         <span><b>Entry:</b> ${esc(n.entry||'')}</span>
         <span><b>Invalidation:</b> ${esc((n.invalidation_levels&&n.invalidation_levels.description)||'')}</span>
-        <span><b>Risk:</b> ${fmt(n.risk_score)}</span>
+        <span><b>Risk:</b> ${n.risk_sufficient===false?`insufficient data <span class="reasons">(neutral 50 — not a low-risk finding)</span>`:fmt(n.risk_score)}</span>
         <span><b>Confidence:</b> ${Math.round((n.wave_confidence||0)*100)}%</span>
       </div>
       <details ${narrDetailsOpen?'open':''} ontoggle="narrDetailsOpen=this.open">
         <summary>Full read — scores, evidence, scenarios, playbook</summary>
         <div class="reasons">
-          <b>Scores:</b> Confluence ${fmt(n.confluence_score)} · Evidence ${fmt(n.evidence_score)} · Narrative ${fmt(n.narrative_score)} · Risk ${fmt(n.risk_score)}<br>
+          <b>Scores:</b> Confluence ${fmt(n.confluence_score)}${n.timeframes_effective!=null?` (${n.timeframes_effective}/3 timeframes supplied a stage${n.structural_confirmed?'':'; alignment untested, not confirmed'})`:''} · Evidence ${fmt(n.evidence_score)} · Narrative ${fmt(n.narrative_score)} · Risk ${n.risk_sufficient===false?'insufficient data':fmt(n.risk_score)}<br>
           <b>Stage health:</b> health ${fmt(sh.stage_health)} · trend-quality ${fmt(sh.trend_quality)} · base ${fmt(sh.base_quality)} · accumulation ${fmt(sh.accumulation_score)} · distribution-risk ${fmt(sh.distribution_risk)} · breakout-readiness ${fmt(sh.breakout_readiness)} · pullback-quality ${fmt(sh.pullback_quality)}<br>
           <b>Weighted evidence:</b> ${wev}<br>
           ${reducers.length?`<b>Confidence reducers:</b> ${reducers.map(esc).join('; ')}<br>`:''}
@@ -1154,6 +1214,61 @@ function renderNarrativeBacktestResult(lr) {
   }
 }
 
+async function checkCompoundersStatus() {
+  const r = await (await fetch('/api/compounders/status')).json();
+  const badge = $('comp-status-badge');
+  if (r.running) {
+    badge.style.color = 'var(--amber)';
+    badge.textContent = 'Running… (fetches deep history per candidate — can take a while)';
+  } else if (r.last_result) {
+    const lr = r.last_result;
+    if (lr.error) {
+      badge.style.color = 'var(--red)';
+      badge.textContent = `Failed at ${lr.generated_at}: ${lr.error}`;
+    } else {
+      badge.style.color = 'var(--green)';
+      badge.textContent = `Done at ${lr.generated_at} · ${lr.candidates.length} qualifying`;
+    }
+    renderCompounders(lr.candidates || []);
+  } else {
+    badge.style.color = 'var(--dim)';
+    badge.textContent = 'Not run yet';
+  }
+  return r.running;
+}
+
+function renderCompounders(candidates) {
+  const el = $('compounders');
+  if (!candidates.length) {
+    el.innerHTML = '<div class="empty">No symbol has passed every quality-durability gate, or the screen has not been run yet.</div>';
+    return;
+  }
+  let h = '<table><tr><th>Stock</th><th title="0-100, higher = more consistent ROE and cleaner growth">Durability score</th><th>Price</th><th>Tranche plan</th><th>Why</th></tr>';
+  candidates.forEach(c => {
+    const t = c.trade_plan;
+    h += `<tr>
+      <td><b>${c.symbol}</b><br><span class="reasons">${c.name||''}</span></td>
+      <td>${c.durability_score}</td>
+      <td>₹${fmt(t.current_price)}<br><span class="reasons">as of ${t.as_of}</span></td>
+      <td class="reasons">${(t.tranche_plan||[]).map(tp => `${tp.label}: ${tp.level!=null?'₹'+fmt(tp.level):'n/a'}`).join('<br>')}</td>
+      <td class="reasons">${(c.explanation.why_selected||[]).join(' · ')}</td>
+    </tr>`;
+  });
+  el.innerHTML = h + '</table>';
+}
+
+async function runCompounders() {
+  const r = await (await fetch('/api/compounders', {method:'POST'})).json();
+  const badge = $('comp-status-badge');
+  if (!r.ok) { badge.style.color = 'var(--amber)'; badge.textContent = r.message; return; }
+  badge.style.color = 'var(--amber)';
+  badge.textContent = 'Running…';
+  const poll = setInterval(async () => {
+    const stillRunning = await checkCompoundersStatus();
+    if (!stillRunning) clearInterval(poll);
+  }, 5000);
+}
+
 function toggleAdvanced() {
   const p = $('advanced-panel');
   p.style.display = p.style.display === 'none' ? '' : 'none';
@@ -1209,16 +1324,17 @@ async function loadPortfolio() {
   let h = '<table><tr><th>Stock</th><th>Qty</th><th>Avg cost</th><th>Cost basis</th>' +
     '<th>Market value</th><th>Unrealized P&L</th><th>XIRR</th><th>Dividends</th><th>Allocation</th></tr>';
   for (const r of p.positions) {
+    const pnlKnown = r.unrealized_pnl != null;
     h += `<tr>
-      <td><b>${r.symbol}</b></td>
+      <td><b>${r.symbol}</b>${r.qty_unknown?' <span class="reasons">(qty unknown)</span>':''}</td>
       <td>${r.qty??'—'}</td>
       <td>₹${fmt(r.avg_cost)}</td>
       <td>₹${fmt(r.cost_basis)}</td>
       <td>₹${fmt(r.market_value)}</td>
-      <td class="${r.unrealized_pnl>0?'pos':r.unrealized_pnl<0?'neg':''}">${r.unrealized_pnl>=0?'+':''}₹${fmt(r.unrealized_pnl)} (${r.unrealized_pnl_pct>=0?'+':''}${fmt(r.unrealized_pnl_pct)}%)</td>
+      <td class="${pnlKnown?(r.unrealized_pnl>0?'pos':r.unrealized_pnl<0?'neg':''):''}">${pnlKnown?`${r.unrealized_pnl>=0?'+':''}₹${fmt(r.unrealized_pnl)} (${r.unrealized_pnl_pct>=0?'+':''}${fmt(r.unrealized_pnl_pct)}%)`:'—'}</td>
       <td>${r.xirr_pct!=null?fmt(r.xirr_pct)+'%':'—'}</td>
       <td>₹${fmt(r.dividend_income)}</td>
-      <td>${fmt(r.allocation_pct)}%</td>
+      <td>${r.allocation_pct!=null?fmt(r.allocation_pct)+'%':'—'}</td>
     </tr>`;
   }
   const t = p.totals;
@@ -1248,6 +1364,18 @@ async function sellPos(sym) {
     headers:{'Content-Type':'application/json'},
     body: JSON.stringify({exit_price:+price, exit_date:date})});
   if (!r.ok) { alert(`Could not close ${sym}`); return; }
+  await load();
+}
+
+async function bookHalf(sym) {
+  const price = prompt(`Price you booked half at for ${sym}?`);
+  if (price === null || price === '') return;
+  const date = prompt(`Date? (YYYY-MM-DD)`, new Date().toISOString().slice(0,10));
+  if (date === null) return;
+  const r = await fetch(`/api/positions/${sym}/partial`, {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({price:+price, date:date, pct:50.0})});
+  if (!r.ok) { alert(`Could not record partial for ${sym}`); return; }
   await load();
 }
 

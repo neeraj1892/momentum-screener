@@ -105,3 +105,65 @@ def test_run_scan_produces_zero_new_candidates_when_blocked(scan_cfg):
     )
     assert res.new_entries_allowed is False
     assert res.candidates == []
+
+
+def _seed_losing_streak(pick_history_path, returns):
+    """Write closed picks directly into pick_history.json's schema --
+    bypasses record()/update_outcomes() to seed `closed_returns()`'s
+    exact read shape deterministically."""
+    import json
+
+    data = {"picks": {}}
+    for i, ret in enumerate(returns):
+        pick_id = f"scan:SYM{i}:2026-0{i+1}-01"
+        data["picks"][pick_id] = {
+            "id": pick_id, "source": "scan", "symbol": f"SYM{i}",
+            "picked_on": f"2026-0{i+1}-01", "status": "stopped",
+            "outcome": {"return_pct": ret, "date": f"2026-0{i+1}-15"},
+        }
+    pick_history_path.parent.mkdir(parents=True, exist_ok=True)
+    pick_history_path.write_text(json.dumps(data))
+
+
+def test_cmd_scan_feeds_real_pick_history_closed_returns_to_run_scan(
+    tmp_path, monkeypatch
+):
+    """Plan 11 review remediation step 18: `run_scan` threads
+    `closed_returns` to the circuit breaker, but neither `cli.py`'s
+    `cmd_scan` nor the web app's `run_scan_background` ever passed it --
+    the breaker was permanently off on both the CLI and the dashboard.
+    Per Decision 3, the source is `PickHistory().closed_returns()` (not
+    the separate closed_positions ledger, which only sees positions the
+    user explicitly recorded selling)."""
+    import argparse
+
+    from screener import cli
+    from screener.data.provider import MarketDataProvider
+
+    pick_history_path = tmp_path / ".state" / "pick_history.json"
+    _seed_losing_streak(pick_history_path, [-3.0, -2.0, -1.5, -1.0])
+    monkeypatch.setattr("screener.paths.STATE_DIR", tmp_path / ".state")
+
+    captured = {}
+
+    def spy_run_scan(*args, **kwargs):
+        captured.update(kwargs)
+        from screener.pipeline import ScanResult
+
+        return ScanResult()
+
+    monkeypatch.setattr(cli, "run_scan", spy_run_scan)
+    monkeypatch.setattr(
+        cli, "_provider", lambda cfg, refresh=False: object()
+    )
+    monkeypatch.setattr(cli, "_auto_populate_earnings_calendar", lambda cfg: None)
+
+    args = argparse.Namespace(
+        config=None, refresh=False, symbols=["RELIANCE"], regime=None,
+        json=None, show_rejections=False,
+    )
+    cli.cmd_scan(args)
+
+    assert sorted(captured.get("closed_returns") or []) == sorted(
+        [-3.0, -2.0, -1.5, -1.0]
+    )

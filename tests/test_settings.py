@@ -32,6 +32,16 @@ def test_current_settings_reads_effective_config(tmp_path):
     assert vals["strategies.breakout.enabled"] is False
     assert vals["ui.notifications"] is True
     assert vals["reco_analyzer.flags.analysis_quarterly_results"] is True
+    assert vals["strategies.compounder.enabled"] is False
+
+
+def test_compounder_toggle_roundtrips(tmp_path):
+    target = tmp_path / "config.user.yaml"
+    save_settings({"strategies.compounder.enabled": True}, target)
+    data = yaml.safe_load(target.read_text())
+    assert data["strategies"]["compounder"]["enabled"] is True
+    cfg = load_config(user_path=target)
+    assert bool(cfg.strategies.compounder.enabled) is True
 
 
 def test_validation_rules():

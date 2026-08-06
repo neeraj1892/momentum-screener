@@ -65,7 +65,7 @@ class MomentumStrategy(Strategy):
         # 3. Risk Vetoes
         from ..filters.risk import risk_vetoes
 
-        vetoes = risk_vetoes(df, snap, cfg)
+        vetoes = risk_vetoes(df, snap, cfg, shareholding_row=features.get("shareholding"))
         if vetoes:
             return {
                 "symbol": sym,

@@ -41,6 +41,18 @@ def _risk_weights(cfg) -> dict[str, float]:
     return {name: float(w.get(name, _DEFAULT_WEIGHTS[name])) for name in _COMPONENT_NAMES}
 
 
+def _min_coverage(cfg) -> float:
+    """Minimum share of the risk model's total weight that must be present
+    before a score is emitted at all.
+    # ponytail: literature-prior default (0.6), same spirit as the other knobs
+    # in this module — not backtested; tune via narrative.risk.min_weight_coverage.
+    """
+    r = _risk_cfg(cfg)
+    if r is None or r.get("min_weight_coverage") is None:
+        return 0.6
+    return float(r.min_weight_coverage)
+
+
 def _category(score: float, cfg) -> str:
     r = _risk_cfg(cfg)
     raw_cuts = r.category_cuts if r and r.get("category_cuts") else None
@@ -55,12 +67,34 @@ def _category(score: float, cfg) -> str:
     return "Very High"
 
 
+# The 7-class trend labels, mapped to the same risk backdrop as the legacy
+# 3-class ones. Without these, a caller passing the 7-class label (which
+# `regime["trend_regime"]` and several UI paths use) silently dropped market
+# risk entirely and renormalized the remaining weight — see assess_risk.
+_TREND_MARKET_RISK = {
+    "strong bull": 20.0,
+    "bull": 25.0,
+    "sideways": 50.0,
+    "correction": 60.0,
+    "caution": 55.0,
+    "bear": 80.0,
+    "strong bear": 90.0,
+}
+
+
 def _market_component(regime: dict | None) -> float | None:
-    """Backdrop risk from the already-computed 7-class regime read."""
+    """Backdrop risk from the already-computed regime read. Accepts either the
+    legacy 3-class `label` or a 7-class trend label."""
     if not regime:
         return None
-    label = regime.get("label")
-    return {"bull": 25.0, "caution": 55.0, "bear": 80.0}.get(label)
+    for key in ("label", "trend_regime"):
+        raw = regime.get(key)
+        if not raw:
+            continue
+        val = _TREND_MARKET_RISK.get(str(raw).strip().lower())
+        if val is not None:
+            return val
+    return None
 
 
 def _volatility_component(snapshot: dict, cfg) -> float | None:
@@ -162,21 +196,39 @@ def assess_risk(
     components = {name: v for name, v in raw.items() if v is not None}
     components_missing = [name for name in _COMPONENT_NAMES if name not in components]
 
-    if not components:
-        score = 50.0  # every input missing -> honest mid-range, not a crash
+    weights = _risk_weights(cfg)
+    total_weight = sum(weights[name] for name in components)
+    all_weight = sum(weights[name] for name in _COMPONENT_NAMES) or 1.0
+    coverage = total_weight / all_weight
+
+    # Renormalizing over whatever survived is only honest while MOST of the
+    # weight survived. Below the floor it actively misleads: with just
+    # `volatility` and `liquidity` present, a deep-liquid low-ATR large cap
+    # renormalized to 5.9 -> "Very Low" — missing inputs rendering as the
+    # safest possible reading. Report the gap instead of scoring through it.
+    insufficient = (not components) or coverage < _min_coverage(cfg)
+    if insufficient:
+        score = 50.0  # honest mid-range, never a confident low
     else:
-        weights = _risk_weights(cfg)
-        total_weight = sum(weights[name] for name in components) or 1.0
         score = sum(
-            components[name] * (weights[name] / total_weight) for name in components
+            components[name] * (weights[name] / (total_weight or 1.0))
+            for name in components
         )
     score = round(min(95.0, max(5.0, score)), 1)
-    category = _category(score, cfg)
+    category = "Insufficient data" if insufficient else _category(score, cfg)
     dominant_risk = max(components, key=components.get) if components else None
 
     why_parts = [f"{name} {components[name]:.0f}" for name in components]
     if components_missing:
-        why_parts.append(f"missing: {', '.join(components_missing)} (weights renormalized)")
+        why_parts.append(
+            f"missing: {', '.join(components_missing)}"
+            + (
+                f" — only {coverage * 100:.0f}% of the risk model's weight is "
+                "available, too little to score; showing a neutral 50"
+                if insufficient
+                else " (weights renormalized)"
+            )
+        )
     why = "; ".join(why_parts) if why_parts else "no risk inputs available"
 
     return {
@@ -186,4 +238,6 @@ def assess_risk(
         "components_missing": components_missing,
         "dominant_risk": dominant_risk,
         "why": why,
+        "weight_coverage": round(coverage, 3),
+        "sufficient": not insufficient,
     }

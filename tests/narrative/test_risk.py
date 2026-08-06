@@ -47,15 +47,55 @@ def test_stage4_high_atr_thin_volume_scores_higher_than_stage2_low_atr_liquid():
     assert high["score"] > low["score"]
 
 
-def test_weights_renormalize_to_one_when_a_component_drops():
-    # only 'structural' available (no snapshot fields, no regime, no earnings)
+def test_weights_renormalize_when_coverage_is_still_sufficient():
+    """A single dropped component still renormalizes over the survivors —
+    that behaviour is unchanged, and `event` is absent whenever no earnings
+    calendar is loaded, which is the common case."""
+    r = assess_risk(
+        2, _LOW_RISK_SNAP, None, {}, _HEALTH, CFG, regime={"label": "bull"}
+    )
+    assert r["components_missing"] == ["event"]
+    assert r["sufficient"] is True
+    assert r["category"] != "Insufficient data"
+    weights = {"market": 0.15, "volatility": 0.20, "liquidity": 0.15,
+               "gap": 0.15, "structural": 0.25}
+    total = sum(weights.values())
+    expected = sum(r["components"][k] * (w / total) for k, w in weights.items())
+    assert r["score"] == round(min(95.0, max(5.0, expected)), 1)
+
+
+def test_mostly_missing_inputs_report_insufficient_not_a_confident_low_score():
+    """Only 'structural' available = 25% of the model's weight. Renormalizing
+    that to a confident number is how a deep-liquid, low-ATR large cap with no
+    stage and no SMA-150 used to score 5.9 -> "Very Low": missing data
+    presented as the safest possible reading."""
     r = assess_risk(2, {}, None, {}, _HEALTH, CFG)
     assert r["components_missing"] == ["market", "volatility", "liquidity", "gap", "event"]
     assert list(r["components"]) == ["structural"]
-    # with a single surviving component, its renormalized weight is 1.0, so
-    # the score is exactly that component's value (clamped)
-    assert r["score"] == round(min(95.0, max(5.0, _structural_only_value(r))), 1)
+    assert r["sufficient"] is False
+    assert r["category"] == "Insufficient data"
+    assert r["score"] == 50.0
+    assert "too little to score" in r["why"]
 
 
-def _structural_only_value(r):
-    return r["components"]["structural"]
+def test_thin_evidence_never_reads_as_very_low_risk():
+    """The exact measured regression: volatility + liquidity only (35% of the
+    weight) on a liquid, low-volatility large cap."""
+    r = assess_risk(
+        None,
+        {"atr_pct": 1.6, "adtv_crore": 400.0, "close": 1500.0, "sma150": float("nan")},
+        None, {}, {}, CFG, regime=None,
+    )
+    assert r["category"] == "Insufficient data"
+    assert r["score"] == 50.0
+    assert r["category"] != "Very Low"
+
+
+def test_seven_class_regime_label_still_scores_market_risk():
+    """A 7-class trend label used to miss the legacy {bull,caution,bear} map
+    entirely and silently drop market risk from the model."""
+    r = assess_risk(
+        2, _LOW_RISK_SNAP, None, {}, _HEALTH, CFG, regime={"label": "Strong Bull"}
+    )
+    assert "market" in r["components"]
+    assert "market" not in r["components_missing"]

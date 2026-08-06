@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import pandas as pd
 
@@ -21,7 +22,7 @@ from .data.universe import load_constituents, passes_tradability
 from .filters.risk import risk_vetoes
 from .filters.trend import ema_alignment
 from .indicators.engine import compute_snapshot
-from .narrative.validate import validate_narrative
+from .narrative.validate import validate_narrative, validate_narrative_cohort
 from .regime import (
     _TREND_TO_LEGACY,
     assess_regime,
@@ -60,9 +61,95 @@ class ScanResult:
     narrative_index: dict[str, dict] = field(default_factory=dict)
     trade_today: dict | None = None
     new_entries_allowed: bool = True
+    # The single trading date this whole scan is pinned to (the benchmark's
+    # last completed session). Every scored symbol's history ends here, so a
+    # re-scan of the same as_of is reproducible.
+    as_of: str = ""
+    # Size of the RS percentile reference cohort actually used this run --
+    # recorded because every symbol's relative_strength score is measured
+    # against it, so a change here moves scores with no change in the stocks.
+    rs_cohort_size: int = 0
 
     def top_picks(self, n: int = 2) -> list[dict]:
         return self.candidates[:n]
+
+
+def _align_to_as_of(df: pd.DataFrame, as_of) -> tuple[pd.DataFrame, str | None]:
+    """Force one symbol's history onto the scan's pinned as-of date.
+
+    Returns `(df, None)` when usable, or `(df, reason)` when the history ends
+    before `as_of` — a stale cache entry whose relative strength would be
+    measured over a different window than its peers'. Bars after `as_of` (an
+    in-progress session on a symbol fetched later than the benchmark) are
+    dropped so every symbol is read at the same moment.
+    """
+    if df.empty:
+        return df, "empty history"
+    last = df.index[-1]
+    if last > as_of:
+        df = df.loc[:as_of]
+        if df.empty:
+            return df, f"no bars at or before the scan date {as_of.date()}"
+        last = df.index[-1]
+    if last < as_of:
+        return df, (
+            f"history ends {last.date()}, scan is pinned to {as_of.date()} — "
+            "stale cache entry, excluded rather than scored on a different "
+            "window than its peers"
+        )
+    return df, None
+
+
+def _load_prior_scans(registry_path) -> list[dict]:
+    """Previously saved scans, newest first — read ONCE per scan and shared by
+    the incumbency tie-break and the cohort-change warning. The registry is a
+    single JSON document (measured at 24 MB), so re-reading it per consumer is
+    not free. Never raises: both consumers are optional diagnostics."""
+    try:
+        from .registry import JsonScanRegistry
+
+        return JsonScanRegistry(path=registry_path).all_scans()
+    except Exception:
+        log.debug("prior-scan lookup skipped", exc_info=True)
+        return []
+
+
+def _warn_on_cohort_change(result: ScanResult, prior_scans: list[dict]) -> None:
+    """Log when the RS reference cohort for the SAME as_of differs from the
+    previous scan's. Measured: dropping 3 of 40 symbols moved the composite
+    score of all 37 survivors, so a silent cohort change is a silent
+    re-scoring of every stock. Diagnostic only."""
+    previous = [
+        s
+        for s in prior_scans  # newest first
+        if s.get("as_of") == result.as_of and s.get("rs_cohort_size")
+    ]
+    if not previous:
+        return
+    before = int(previous[0]["rs_cohort_size"])
+    if before != result.rs_cohort_size:
+        log.warning(
+            "RS cohort for as_of %s changed %d -> %d symbols; every symbol's "
+            "relative_strength percentile is measured against this set, so "
+            "scores will differ from the previous scan without any stock "
+            "having changed",
+            result.as_of,
+            before,
+            result.rs_cohort_size,
+        )
+
+
+def _previous_picks(prior_scans: list[dict], cfg: Config) -> frozenset:
+    """Symbols shown by the most recent PRIOR scan, used only to hold ties.
+    Compares against the immediately-previous scan (not a running incumbency
+    chain), so a pick that genuinely falls behind by more than `tie_epsilon`
+    still loses its place on the next scan."""
+    if not prior_scans:
+        return frozenset()
+    top_n = int(cfg.scoring.top_n) if cfg.get("scoring") else 5
+    return frozenset(
+        c["symbol"] for c in (prior_scans[0].get("candidates") or [])[:top_n]
+    )
 
 
 def _risk_metrics(snapshot: dict) -> dict:
@@ -87,6 +174,7 @@ def run_scan(
     regime_override: str | None = None,
     progress_callback=None,
     closed_returns: list[float] | None = None,
+    registry_path: str | Path | None = None,
 ) -> ScanResult:
     """`progress_callback(scanned: int, total: int)`, if given, is invoked
     after each symbol's history is loaded — the web layer uses this to
@@ -98,6 +186,18 @@ def run_scan(
 
     benchmark = provider.get_benchmark_ohlcv(int(cfg.data.lookback_days))
     result = ScanResult()
+
+    # Pin the whole scan to ONE trading date. The price cache is per-symbol
+    # with its own TTL, so without this a single scan could mix bars cached
+    # last night with bars fetched minutes ago, over different-length windows
+    # -- two scans of the "same" day then legitimately disagreed. Symbols that
+    # don't reach `as_of` are excluded with a named reason rather than being
+    # scored on a stale window against fresh peers, and anything reaching
+    # PAST it (an in-progress session) is truncated back to it.
+    as_of = benchmark.index[-1]
+    result.as_of = str(as_of.date())
+    # one read, shared by the cohort-change warning and the incumbency tie-break
+    prior_scans = _load_prior_scans(registry_path)
 
     # Pass 1: load histories.
     histories: dict[str, pd.DataFrame] = {}
@@ -126,6 +226,12 @@ def run_scan(
                         "error": "; ".join(dq),
                         "stage": "data_quality",
                     }
+                )
+                continue
+            df, stale = _align_to_as_of(df, as_of)
+            if stale is not None:
+                result.errors.append(
+                    {"symbol": row.symbol, "error": stale, "stage": "stale_history"}
                 )
                 continue
             histories[row.symbol] = df
@@ -209,7 +315,7 @@ def run_scan(
     index_fetch_fn = (
         provider.get_index_ohlcv if "sector_indices" in provider.capabilities else None
     )
-    result.sector_rs = compute_sector_rs_enriched(
+    result.sector_rs, _sector_rs_index_sourced = compute_sector_rs_enriched(
         histories,
         {s: meta[s][1] for s in histories},
         benchmark,
@@ -242,10 +348,13 @@ def run_scan(
 
     stack = build_provider_stack(cfg, override_primary=provider)
     engine = FeatureEngine(stack, cfg)
+    from .shareholding import load_shareholding
+
     ctx = FeatureContext(
         benchmark=benchmark,
         breadth_pct=result.regime.get("breadth_pct"),
         sector_rs=result.sector_rs,
+        shareholding=load_shareholding(),
         regime=result.regime,
     )
 
@@ -303,19 +412,26 @@ def run_scan(
         # Use the fused candidates as the primary pool moving forward
         result.candidates = fused_candidates
     else:
-        # Both momentum and value strategies run every scan — regime mode
-        # is a ranking hint, not a filter. Nothing to fuse or arbitrate here,
-        # so orchestrator/fusion/decision-engine stay skipped (evidence-gated
-        # behind the experimental flag above).
+        # Every enabled scored strategy runs every scan — regime mode is a
+        # ranking hint, not a filter. Nothing to fuse or arbitrate here, so
+        # orchestrator/fusion/decision-engine stay skipped (evidence-gated
+        # behind the experimental flag above). `compounder` is the sole
+        # exclusion: it's a pass/fail screen with no score that needs deep
+        # annual-financials data, and runs in the post-scan stage instead
+        # (plan 11 remediation step 6). Whether a strategy is enabled at all
+        # remains a config/evidence decision (build_strategies already
+        # applies strategies.<name>.enabled) -- this just stops the pipeline
+        # from ignoring that config with a hardcoded momentum/value tuple.
         from .scoring.services import RankingService
 
         all_strategies = build_strategies(cfg)
-        modes = [m for m in ("momentum", "value") if all_strategies.get(m) is not None]
+        modes = [m for m in all_strategies if m != "compounder"]
 
         # Compute standardized features for every symbol first (needed both
         # for strategy evaluation below and, here, to build the reference
         # distribution for IBD-style RS percentile ranking).
         features_by_symbol: dict[str, dict] = {}
+        narratives: list = []
         for sym, df in histories.items():
             name, industry = meta[sym]
             try:
@@ -334,6 +450,7 @@ def run_scan(
                     )
                 narrative = features.get("narrative")
                 if narrative:
+                    narratives.append(narrative)
                     violations = validate_narrative(narrative)
                     if violations:
                         log.warning(
@@ -345,6 +462,17 @@ def run_scan(
             except Exception as exc:
                 log.warning("Failed to analyze %s: %s", sym, exc)
                 result.errors.append({"symbol": sym, "error": repr(exc)})
+
+        # Cross-symbol check: a narrative field that never varies across the
+        # cohort is not a score, however legal each individual value is. Only
+        # this whole-scan view can catch that (plan: narrative resolution).
+        cohort_violations = validate_narrative_cohort(narratives)
+        if cohort_violations:
+            log.warning(
+                "Narrative cohort degeneracy across %d symbols: %s",
+                len(narratives),
+                cohort_violations,
+            )
 
         # Percentile-rank RS against the scanned universe (self-calibrating
         # to whatever the market is doing this run) rather than the fixed
@@ -366,6 +494,8 @@ def run_scan(
                     if rs is not None and rs == rs:
                         universe_rs_values[p].append(rs)
             ctx.universe_rs_values = universe_rs_values
+            result.rs_cohort_size = len(features_by_symbol)
+            _warn_on_cohort_change(result, prior_scans)
 
         candidates_by_mode: dict[str, list[dict]] = {m: [] for m in modes}
         if result.new_entries_allowed:
@@ -453,11 +583,24 @@ def run_scan(
     # Deterministic ranking with stable tie-break. Outside the orchestrated
     # path, the regime-favored mode ranks first among equals (mode is a
     # ranking hint now, not a filter — both strategies always run).
+    #
+    # Candidates within `scoring.tie_epsilon` are treated as tied and the
+    # previous scan's picks hold their place among them, so the displayed list
+    # stops churning on score differences the model cannot resolve. This is
+    # deliberately path-dependent and lives ONLY here: `backtest/` and
+    # `calibration.py` call rank_candidates without these arguments, so their
+    # rankings stay stateless (passing incumbents there would let a scan's own
+    # history leak into its own validation).
+    tie_epsilon = (
+        float(cfg.scoring.get("tie_epsilon", 0.0)) if cfg.get("scoring") else 0.0
+    )
     result.candidates = RankingService.rank_candidates(
         result.candidates,
         favored_mode=(
             None if orchestration_enabled else result.regime.get("mode", "momentum")
         ),
+        tie_epsilon=tie_epsilon,
+        incumbents=_previous_picks(prior_scans, cfg) if tie_epsilon else None,
     )
 
     # Pass 5: Final Decision Engine (orchestrated path only)
@@ -479,22 +622,36 @@ def run_scan(
     # Position sizing (Phase 1 UX-clarity plan): every displayed pick gets
     # a concrete "how many shares, how much ₹ at risk" answer, not just the
     # QuantPlatform/CLI portfolio path.
-    from .core.risk import size_position
+    from .core.risk import _capital_for_book, size_position
 
     re_cfg = cfg.risk_engine
-    capital = float(re_cfg.capital)
+    # Scan candidates are always the "trading" book -- "core" is a
+    # manually-assigned book on positions the user already holds, never
+    # something a scan produces. Respects the documented core/trading
+    # capital split (`_capital_for_book`); using `re_cfg.capital` directly
+    # ignored it and sized dashboard picks off the FULL pool -- double the
+    # shares of the `platform` path for the same pick, whenever the split
+    # was configured (plan 11 review remediation step 19).
+    capital = _capital_for_book(re_cfg, "trading")
     risk_pct = float(re_cfg.risk_per_position_pct)
     max_position_pct = float(re_cfg.max_position_pct)
     for c in result.candidates:
         plan = c["trade_plan"]
-        entry = plan["current_price"] if "current_price" in plan else plan["entry"]
+        # `current_price` is always set by assemble_plan -- the old
+        # "current_price if present else entry" branch was backwards and
+        # unreachable dead code. When entry is a buy-stop above today's
+        # close (pre-breakout), sizing off current_price understated real
+        # risk by 2.26x in a measured case (plan 11 review remediation
+        # step 10) and let the position-value cap pass against the wrong
+        # price. `entry` is what actually gets filled.
+        entry = plan.get("entry", plan["current_price"])
         c["sizing"] = size_position(
             entry, plan["stop_loss"], capital, risk_pct, max_position_pct
         )
 
     from .registry import JsonScanRegistry
 
-    registry = JsonScanRegistry()
+    registry = JsonScanRegistry(path=registry_path)
     registry.save_scan(result, cfg)
     return result
 
@@ -527,8 +684,11 @@ def analyze_symbol(
         "confidence": market_regime.confidence,
     }
 
+    from .shareholding import load_shareholding
+
     ctx = FeatureContext(
-        benchmark=benchmark, breadth_pct=None, sector_rs={}, regime=regime_dict
+        benchmark=benchmark, breadth_pct=None, sector_rs={},
+        shareholding=load_shareholding(), regime=regime_dict,
     )
 
     learning_engine = AdaptiveLearningEngine(cfg)

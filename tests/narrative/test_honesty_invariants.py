@@ -40,6 +40,17 @@ def test_no_exposed_score_hits_the_extremes(n):
 
 
 @pytest.mark.parametrize("n", RESULTS)
+def test_no_stage_health_metric_hits_the_extremes(n):
+    """Plan 11 review remediation step 21: stage_health.py clamped to
+    0..100 while every sibling (evidence/opportunity/risk/waves) clamps to
+    5..95 -- index.html's legend explicitly promises "capped at 95 ...
+    keeps a false-certain 100/0 off screen" for these too."""
+    assert n.stage_health  # non-empty for these fixtures
+    for metric, score in n.stage_health.items():
+        assert 5 <= score <= 95, f"{metric} = {score} outside 5..95"
+
+
+@pytest.mark.parametrize("n", RESULTS)
 def test_no_trend_horizon_is_bare_unknown(n):
     assert "Unknown" not in (n.trend_long, n.trend_intermediate, n.trend_short)
 
@@ -82,6 +93,17 @@ def test_cli_and_dashboard_render_the_qualifier():
     # the wave-leg classifier never claims to be a validated Elliott count
     assert "Wave leg (heuristic)" in html
     assert "<b>Elliott" not in html
+
+
+def test_vcp_multi_leg_has_a_production_caller():
+    """Plan 11 review remediation step 23: `filters/patterns.py::
+    vcp_multi_leg` used to be test-only while `strategies/breakout.py`
+    still used the old single-ATR `volatility_contraction` proxy -- the
+    README advertised multi-leg VCP detection that no production path
+    reached. Cheap invariant: the detector's name must appear in the
+    strategy module that's supposed to use it."""
+    breakout_src = (ROOT / "screener/strategies/breakout.py").read_text(encoding="utf-8")
+    assert "vcp_multi_leg" in breakout_src
 
 
 def test_divergence_stays_visible_and_coherent():

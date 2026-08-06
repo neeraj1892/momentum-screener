@@ -23,7 +23,7 @@ providers:
 # Institutional review: strategies without their own backtest evidence ship
 # DISABLED. Enable each only after running its walk-forward validation.
 strategies:
-  max_picks_per_strategy: 2
+  max_picks_per_strategy: 10
   # max_hold_days (optional, per strategy): monitor.py's per-strategy hold
   # window (plan 11 step 20) — replaces the single global
   # targets.holding_days_max for positions that record which strategy
@@ -58,6 +58,22 @@ strategies:
   # path (disabled here) and run only via the dedicated `screener
   # compounders` command, which instantiates it directly.
   compounder:      {enabled: false}
+
+  # Post-scan deep-data stage (plan 11 review remediation, Phase 7): a
+  # dashboard scan can ALSO produce the compounders screen and
+  # strategy-validation evidence after picks are persisted, and flip a
+  # strategy on only once its own embargoed holdout gate passes -- never
+  # because a human merely asked. Two flags, not one, deliberately:
+  # producing evidence and acting on it are different risk decisions.
+  # Both default false, so no existing install's behaviour changes.
+  auto_validate:
+    enabled: false            # produce evidence after a scan
+    auto_enable: false        # SEPARATE flag: act on that evidence
+    auto_disable_on_fail: true    # fail-safe direction (see validation.py::should_auto_enable)
+    strategies: ["swing"]
+    years: 5
+    max_artifact_age_days: 90     # staleness guard
+    min_days_between_runs: 7      # do NOT re-validate on every scan
 
 # --- Experimental engines (evidence-gated; default OFF) ----------------------
 experimental:
@@ -99,6 +115,67 @@ reco_analyzer:
                                   # same industry, sector strength is
                                   # self-referential (own return vs Nifty) —
                                   # report it unavailable (neutral 50) instead
+  # --- Decision layer (specs/recommendation-analyzer-revamp.md) ---------------
+  # Splits the single momentum-weighted `overall` below into two independent
+  # axes, so one analysis can answer two different questions instead of
+  # blending them: conviction ("is this business worth OWNING at all") and
+  # timing ("should I act TODAY, at this price"). `overall`/`health`/`verdict`
+  # are unchanged and still emitted — these axes sit alongside them and feed
+  # the retail-language `call`.
+  decision:
+    calibrated: false            # DECLARED JUDGMENT, NOT BACKTESTED. Every
+                                  # weight and threshold below is a reasoned
+                                  # prior, never validated on a holdout. The
+                                  # payload carries `call_calibrated: false`
+                                  # and the UI surfaces it — do not flip this
+                                  # to true without a real walk-forward
+                                  # artifact behind it.
+    long_horizon_days: 365       # at/above this effective horizon (or an
+                                  # "accumulate"/"long term" call type) the
+                                  # conviction axis dominates and momentum
+                                  # extension stops blocking the call
+    min_conviction: 45           # below this the business isn't ownable -> SKIP
+    high_conviction: 70          # at/above this a long-horizon call may be
+                                  # bought in tranches even when out of zone
+    buy_now: 75                  # decision_score needed for an in-zone BUY NOW
+    wait_conviction: 60          # conviction floor for WAIT (else it's a WATCH
+                                  # at best — no point waiting on a weak business)
+    wait_timing: 50              # timing below this is what makes it a WAIT
+    watch: 55                    # decision_score floor for WATCH (else SKIP)
+    min_adtv_crore: 1.0          # hard tradeability floor. Deliberately far
+                                  # below compounders.min_adtv_crore (20.0):
+                                  # that one is a quality screen, this one only
+                                  # asks "can this be bought and sold at all" —
+                                  # below it nothing else about the name matters
+    tranche_count: 3             # BUY IN PARTS splits the sized position into
+                                  # this many equal tranches (no trigger
+                                  # schedule attached — see spec Q6)
+    long_weights:                # horizon_class == "long": conviction leads
+      conviction: 0.75
+      timing: 0.25
+    short_weights:               # horizon_class == "short": timing leads
+      conviction: 0.35
+      timing: 0.65
+    conviction_weights:          # sums to 1.0. `durability`'s share is
+                                  # redistributed proportionally across the
+                                  # rest when annual financials are too thin to
+                                  # judge it — never filled with a neutral 50,
+                                  # which would let a no-data name score like a
+                                  # verified compounder (conviction_basis says
+                                  # which of the two happened)
+      durability: 0.30
+      fundamentals: 0.20
+      valuation: 0.20
+      earnings: 0.15
+      cash_quality: 0.10
+      liquidity: 0.05
+    timing_weights:              # sums to 1.0
+      technical: 0.30
+      momentum: 0.25
+      relative_strength: 0.15
+      buy_zone: 0.10
+      volume: 0.10
+      market_compatibility: 0.10
   weights:                       # component weights for the overall score
     technical: 0.16
     momentum: 0.13
@@ -239,6 +316,13 @@ narrative:
     extended_ext_pct: 20          # extension above the 150-MA beyond this raises gap risk
     event_window_days: 10         # earnings within this many days = event risk
     category_cuts: [20, 40, 60, 80]  # score cutoffs for Very Low/Low/Moderate/High/Very High
+    min_weight_coverage: 0.6      # minimum share of the model's total weight that
+                                  # must be PRESENT before a risk score is emitted.
+                                  # Renormalizing over two surviving components
+                                  # scored a deep-liquid low-ATR large cap at 5.9
+                                  # -> "Very Low", i.e. missing inputs read as the
+                                  # safest possible finding. Below this, report
+                                  # "Insufficient data" and a neutral 50 instead.
   opportunity:                   # Current Opportunity / Execution Quality knobs
                                   # (literature priors, uncalibrated — plan 09 step 7)
     chase_penalty_mult: 2.0       # points subtracted per % extended beyond health.extended_ext_pct
@@ -321,7 +405,17 @@ scoring:
     relative_strength: 0.15
     fundamentals: 0.15
     risk: 0.10
-  top_n: 2
+  top_n: 10
+  tie_epsilon: 0.5              # composite-score difference below which two
+                                # candidates are treated as genuinely TIED and
+                                # the previous scan's pick keeps its place.
+                                # Measured on a 40-symbol run: 23 of 39 adjacent
+                                # rank pairs sat closer together than the drift
+                                # caused by the RS cohort alone, and 2 were exact
+                                # ties broken by nothing but alphabetical order —
+                                # so a strict order there was noise, not signal.
+                                # ponytail: literature-free heuristic from that
+                                # measurement, not backtested; 0 disables.
   min_universe_for_percentile_rank: 30  # IBD-style RS percentile ranking only
                                         # kicks in once this many symbols were
                                         # scanned this run; below it, percentiles
@@ -392,7 +486,11 @@ value:                          # complementary mode used when regime is bear
                                   # industry with no entry here keeps pe_max above
     financial services: 22       # banks/NBFCs rarely justify growth-style multiples
     information technology: 45
-    fmcg: 45
+    fast moving consumer goods: 45  # NSE's `industry` string is "Fast Moving
+                                  # Consumer Goods" -- "fmcg" never matched
+                                  # (plan 11 review remediation step 24e),
+                                  # so all such names silently kept the
+                                  # base pe_max cap instead
   stop_pct: 8.0
   min_upside_pct: 8.0
   max_upside_pct: 15.0

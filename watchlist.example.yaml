@@ -1,0 +1,14 @@
+# Copy to watchlist.yaml and keep it updated with symbols you're waiting on
+# (not yet a position). `id` is assigned automatically when added via the
+# dashboard's "Watch this" button -- omit it when hand-editing this file.
+# trigger_type: "cross_above" (default, buy-stop / breakout) or "cross_below".
+# invalidate_by is optional: an ISO date after which an untriggered watch
+# is reported EXPIRED instead of APPROACHING.
+watchlist:
+  - symbol: TVSMOTOR
+    trigger: 2500.00
+    trigger_type: cross_above
+    stop: 2380.00           # optional
+    target: 2750.00         # optional
+    volume_multiple: 1.5    # optional -- require volume confirmation on cross
+    invalidate_by: 2026-09-15   # optional

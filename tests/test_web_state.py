@@ -85,6 +85,55 @@ def test_close_position_moves_to_ledger_with_realized_pnl(tmp_path):
     assert store.close_position("AAA", 100.0, "2026-08-02") is None  # already closed
 
 
+def test_record_partial_appends_and_flips_the_monitor_verdict(tmp_path):
+    """Plan 11 review remediation step 16: nothing wrote `partials` in
+    production (only a test set it directly), so monitor.py's post-T1
+    "trail the remainder" branch was unreachable and the monitor repeated
+    "BOOK HALF" every cycle forever. Recording a partial must flip that
+    off on the next monitor pass."""
+    from screener.data.provider import MarketDataProvider
+    from screener.monitor import monitor_positions
+    from tests.conftest import make_uptrend, make_ohlcv
+
+    store = StateStore(
+        state_dir=tmp_path / ".state", positions_file=tmp_path / "positions.yaml"
+    )
+    df = make_uptrend(seed=7)
+    close = float(df["close"].iloc[-1])
+    store.add_position(
+        {"symbol": "AAA", "entry_price": close * 0.90, "entry_date": "2026-07-20",
+         "stop_loss": close * 0.5, "target": close * 0.95}
+    )
+
+    class _Stub(MarketDataProvider):
+        name = "stub"
+
+        def get_ohlcv(self, symbol, lookback_days):
+            return df
+
+        def get_benchmark_ohlcv(self, lookback_days):
+            return make_ohlcv(daily_drift=0.0004, daily_vol=0.008, seed=1)
+
+        def get_fundamentals(self, symbol):
+            return {}
+
+    from screener.config import load_config
+
+    cfg = load_config(overrides={"providers": {"nse": {"enabled": False}}})
+    before = monitor_positions(store.positions_file, _Stub(), cfg)
+    assert before[0]["verdict"] == "BOOK HALF"
+
+    record = store.record_partial("AAA", close * 0.95, "2026-08-01", pct=50.0)
+    assert record["partials"] == [{"price": round(close * 0.95, 2), "date": "2026-08-01", "pct": 50.0}]
+    assert store.read_positions_raw()[0]["partials"] == record["partials"]
+
+    after = monitor_positions(store.positions_file, _Stub(), cfg)
+    assert after[0]["verdict"] == "HOLD"
+    assert any("trail" in r for r in after[0]["reasons"])
+
+    assert store.record_partial("NOPE", close, "2026-08-01") is None
+
+
 def test_close_position_without_qty_has_no_rupee_pnl(tmp_path):
     store = StateStore(
         state_dir=tmp_path / ".state", positions_file=tmp_path / "positions.yaml"
@@ -154,6 +203,55 @@ def test_held_pullback_opportunities_joins_narrative_to_holdings(tmp_path):
     assert len(opportunities) == 1
     assert opportunities[0]["symbol"] == "AAA"
     assert opportunities[0]["portfolio_role"] == "Add on Pullback — you hold this"
+
+
+def test_record_auto_validate_action_logs_every_run_but_alerts_only_on_change(tmp_path):
+    """Plan 11 review remediation step 34: every run is recorded in
+    `auto_validate_log` for traceability, but only an actual enable/disable
+    surfaces a dashboard alert -- a routine re-validation that changes
+    nothing isn't something a user needs paged about."""
+    store = StateStore(
+        state_dir=tmp_path / ".state", positions_file=tmp_path / "positions.yaml"
+    )
+    store.record_auto_validate_action(
+        strategy="swing", action="no_change",
+        gate={"passed": False, "reason": "insufficient holdout evidence"},
+        conditions={"gate_passed": False, "config_hash_matched": True,
+                    "artifact_fresh": True, "auto_enable_on": True},
+        holdout={"mean_ret_pct": None, "t_stat": None, "bootstrap_ci_pct": [None, None]},
+        reason="holdout gate did not pass: insufficient holdout evidence",
+    )
+    snap = store.snapshot()
+    assert len(snap["auto_validate_log"]) == 1
+    assert snap["auto_validate_log"][0]["action"] == "no_change"
+    assert snap["alerts"] == []  # no_change never pages anyone
+
+    store.record_auto_validate_action(
+        strategy="swing", action="enabled",
+        gate={"passed": True, "reason": "holdout beats a zero-edge incumbent"},
+        conditions={"gate_passed": True, "config_hash_matched": True,
+                    "artifact_fresh": True, "auto_enable_on": True},
+        holdout={"mean_ret_pct": 2.1, "t_stat": 3.4, "bootstrap_ci_pct": [0.5, 3.7]},
+        reason="holdout gate passed, config-hash matched, artifact fresh, auto_enable on",
+    )
+    snap = store.snapshot()
+    assert len(snap["auto_validate_log"]) == 2
+    assert snap["auto_validate_log"][0]["action"] == "enabled"  # newest first
+    assert len(snap["alerts"]) == 1
+    assert snap["alerts"][0]["symbol"] == "SWING"
+    assert snap["alerts"][0]["verdict"] == "BOOK"
+    assert "auto-enabled" in snap["alerts"][0]["message"]
+
+    store.record_auto_validate_action(
+        strategy="swing", action="disabled",
+        gate={"passed": False, "reason": "insufficient holdout evidence"},
+        conditions={"gate_passed": False, "config_hash_matched": True,
+                    "artifact_fresh": True, "auto_enable_on": True},
+        holdout={"mean_ret_pct": None, "t_stat": None, "bootstrap_ci_pct": [None, None]},
+        reason="holdout gate did not pass: insufficient holdout evidence",
+    )
+    snap = store.snapshot()
+    assert snap["alerts"][0]["verdict"] == "EXIT"
 
 
 def test_watchlist_alert_on_status_transition_to_triggered(tmp_path):

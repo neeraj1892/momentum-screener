@@ -6,6 +6,19 @@ def clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
 
+def honest_scale(fraction: float, lo: float = 5.0, hi: float = 95.0) -> float:
+    """Map a 0-1 fraction onto the [lo,hi] honesty band, monotonically.
+
+    The narrative engine must never print a false-certain 0 or 100, but
+    computing `fraction * 100` and then CLAMPING to [5,95] destroys all
+    cross-sectional resolution at the top: every symbol whose evidence
+    fraction was >=0.95 collapsed onto exactly 95.0, making six unrelated
+    stocks byte-identical. Rescaling instead of clamping keeps the same
+    bound while preserving the ordering the clamp was throwing away.
+    """
+    return lo + clamp(fraction, 0.0, 1.0) * (hi - lo)
+
+
 # Humility in presentation: two-decimal scores imply false precision.
 # Grades communicate the same ranking with honest granularity.
 _GRADES = [(90, "A+"), (80, "A"), (70, "B+"), (60, "B"),

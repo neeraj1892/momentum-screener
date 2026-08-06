@@ -47,6 +47,12 @@ class ClosePositionIn(BaseModel):
     exit_date: str
 
 
+class PartialIn(BaseModel):
+    price: float
+    date: str
+    pct: float = 50.0
+
+
 class WatchIn(BaseModel):
     symbol: str
     trigger: float
@@ -115,11 +121,19 @@ class StateOut(BaseModel):
     trade_today: dict | None = None
     held_pullback_opportunities: list[dict] = []
     sector_table: list[dict] = []
+    enabled_strategies: list[str] = []
+    unvalidated_strategies: list[str] = []
+    compounders: dict | None = None
 
 
 class RecoStateOut(BaseModel):
     recommendations: list[dict]
     last_analysis: dict | None
+    # What the user actually holds, so /reco can show a share count next to a
+    # held symbol's HOLD/SELL call. The analysis already routes held symbols
+    # through monitor.py's rulebook; `load_positions` drops `qty`, so the raw
+    # rows are the only place the count survives (specs/...-revamp.md).
+    positions: list[dict] = []
 
 
 class ScanStatusOut(BaseModel):
@@ -141,6 +155,25 @@ class ScanHistoryItem(BaseModel):
     timestamp: str
     regime: dict | None = None
     pick_count: int
+    # the trading date the scan was pinned to, and the RS reference cohort it
+    # scored against -- together these tell a legitimate day-over-day change
+    # from a same-day re-scoring
+    as_of: str | None = None
+    rs_cohort_size: int | None = None
+
+
+class ScanChurn(BaseModel):
+    as_of: str | None = None
+    previous_as_of: str | None = None
+    same_as_of: bool = False
+    entered: list = []
+    exited: list = []
+    retained: list = []
+    cohort_before: int | None = None
+    cohort_after: int | None = None
+    cohort_changed: bool = False
+    unexplained_by_price: bool = False
+    note: str = ""
 
 
 def _label_to_regime(raw: str) -> dict:
@@ -193,6 +226,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     scan_running = threading.Event()
     nb_lock = threading.Lock()
     nb_running = threading.Event()
+    compounders_lock = threading.Lock()
+    compounders_running = threading.Event()
+    deep_data_lock = threading.Lock()
+    deep_data_running = threading.Event()
 
     app = FastAPI(title="Momentum Screener")
     app.state.store = state
@@ -242,15 +279,26 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         return results
 
     def run_scan_background(regime_override: str | None = None) -> None:
+        from ..cli import _auto_populate_earnings_calendar
+        from ..history import PickHistory
         from ..pipeline import run_scan
 
         scan_running.set()
         state.set_scan_error(None)
         try:
+            # cli.py's cmd_scan already does this; run_scan_background never
+            # did, so dashboard-only users never got the earnings-calendar
+            # auto-populate and the 0.10-weight event-risk component stayed
+            # dormant for them (plan 11 review remediation step 22d).
+            # Already wrapped in its own try/except -- degrades to whatever
+            # calendar exists, never fails the scan.
+            _auto_populate_earnings_calendar(cfg)
             provider = provider_factory(float(cfg.data.cache_ttl_hours))
             result = run_scan(
                 provider, cfg, regime_override=regime_override,
                 progress_callback=state.set_scan_progress,
+                registry_path=state.dir / "scan_registry.json",
+                closed_returns=PickHistory(pick_history_path).closed_returns(),
             )
             picks = []
             for c in result.candidates:
@@ -274,6 +322,16 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 syms = ", ".join(p["symbol"] for p in picks) or "no qualifying stocks"
                 mode = (result.regime or {}).get("mode", "momentum")
                 notify(f"Scan complete ({mode} mode)", f"Top picks: {syms}")
+            # Picks are already persisted above -- the post-scan deep-data
+            # stage (step 30: compounders, then per-strategy validation)
+            # runs in its own thread/Event from here so it can never delay a
+            # pick or share scan_running's lifecycle, and only fires when a
+            # human has opted in via auto_validate.enabled (default off, so
+            # an existing install's scan stays byte-identical to today's).
+            sconf = cfg.get("strategies")
+            av = sconf.get("auto_validate") if sconf else None
+            if av is not None and bool(av.enabled):
+                threading.Thread(target=run_deep_data_stage, daemon=True).start()
         except Exception as exc:
             log.exception("Background scan failed")
             state.set_scan_error(str(exc)[:300])
@@ -281,6 +339,119 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 notify("Scan failed", str(exc)[:150])
         finally:
             scan_running.clear()
+
+    def run_compounders_background(symbols: list[str] | None = None) -> None:
+        """Quality-durability screen (plan 11 review remediation step 6),
+        run out of band from the fast scan path since it needs
+        annual_financials plus a long_lookback_days deep fetch per
+        candidate. Ranked by durability_score descending for the panel --
+        cli.py's own `screener compounders` output stays alphabetical."""
+        from ..strategies.compounder import screen_compounders
+
+        compounders_running.set()
+        try:
+            provider = provider_factory(float(cfg.data.cache_ttl_hours))
+            candidates = screen_compounders(provider, cfg, symbols=symbols)
+            candidates.sort(key=lambda c: c["durability_score"], reverse=True)
+            state.set_compounders(candidates)
+        except Exception as exc:
+            log.exception("Compounders screen failed")
+            state.set_compounders(error=str(exc)[:300])
+        finally:
+            compounders_running.clear()
+
+    def run_strategy_validation(name: str) -> None:
+        """One strategy's holdout walk-forward (steps 23/31) plus the
+        step-34 audit trail. `min_days_between_runs` is read off the
+        EXISTING artifact's own `generated` timestamp -- no separate
+        schedule state to keep in sync."""
+        import json
+
+        from ..data.universe import load_constituents
+        from ..validation import (
+            auto_enable_conditions, build_validation_artifact, save_validation,
+            should_auto_enable, validation_path,
+        )
+
+        av = cfg.strategies.auto_validate
+        path = validation_path(cfg, name)
+        old_artifact = None
+        if path.exists():
+            try:
+                old_artifact = json.loads(path.read_text())
+            except Exception:
+                old_artifact = None
+            generated = old_artifact.get("generated") if old_artifact else None
+            if generated:
+                try:
+                    age_days = (datetime.now() - datetime.fromisoformat(generated)).days
+                except ValueError:
+                    age_days = None
+                if age_days is not None and age_days < int(av.min_days_between_runs):
+                    log.info(
+                        "auto_validate: skipping %s -- last run %s day(s) ago "
+                        "(min_days_between_runs=%s)",
+                        name, age_days, int(av.min_days_between_runs),
+                    )
+                    return
+
+        years = float(av.years)
+        lookback = int(years * 365) + 400
+        provider = provider_factory(float(cfg.data.cache_ttl_hours))
+        uni = load_constituents(bool(cfg.universe.refresh_constituents))
+        histories = {}
+        for row in uni.itertuples(index=False):
+            try:
+                histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+            except Exception:
+                continue
+        benchmark = provider.get_benchmark_ohlcv(lookback)
+
+        artifact = build_validation_artifact(histories, benchmark, cfg, name)
+        save_validation(artifact, cfg)
+
+        old_enabled = should_auto_enable(old_artifact, cfg)[0] if old_artifact else False
+        new_enabled, reason = should_auto_enable(artifact, cfg)
+        if old_enabled == new_enabled:
+            action = "no_change"
+        else:
+            action = "enabled" if new_enabled else "disabled"
+
+        state.record_auto_validate_action(
+            strategy=name, action=action, gate=artifact["gate"],
+            conditions=auto_enable_conditions(artifact, cfg),
+            holdout=artifact["holdout"], reason=reason,
+        )
+        if action != "no_change":
+            log.warning(
+                "auto_validate: strategy=%s action=%s holdout_mean_pct=%s "
+                "t_stat=%s bootstrap_ci_pct=%s reason=%s",
+                name, action, artifact["holdout"]["mean_ret_pct"],
+                artifact["holdout"]["t_stat"], artifact["holdout"]["bootstrap_ci_pct"],
+                reason,
+            )
+
+    def run_deep_data_stage() -> None:
+        """Post-scan deep-data stage (plan 11 review remediation step 30):
+        the compounders screen (step 6), then per-strategy validation for
+        every name in `auto_validate.strategies`, in sequence. Guarded by
+        its own lock/Event -- independent of scan_running -- so it never
+        blocks a scan and a slow deep pass can't be started twice. Each
+        job's result is persisted independently so a failure in one
+        doesn't lose the other."""
+        with deep_data_lock:
+            if deep_data_running.is_set():
+                return
+            deep_data_running.set()
+        try:
+            run_compounders_background()
+            for name in list(cfg.strategies.auto_validate.strategies):
+                try:
+                    run_strategy_validation(str(name))
+                except Exception:
+                    log.exception("Strategy validation failed for %s", name)
+        finally:
+            deep_data_running.clear()
 
     def run_narrative_backtest_background(
         mode: str, years: float | None, symbols: list[str] | None
@@ -359,6 +530,13 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         snap["positions_raw"] = state.read_positions_raw()
         snap["watchlist_raw"] = state.read_watchlist_raw()
         snap["held_pullback_opportunities"] = state.held_pullback_opportunities()
+        from ..strategies.base import build_strategies
+        from .settings import UNVALIDATED
+
+        snap["enabled_strategies"] = [
+            s for s in build_strategies(cfg) if s != "compounder"
+        ]
+        snap["unvalidated_strategies"] = list(UNVALIDATED)
         return snap
 
     @app.post("/api/refresh")
@@ -436,6 +614,22 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     def api_narrative_backtest_status():
         return {"running": nb_running.is_set(), "last_result": state.snapshot().get("narrative_backtest")}
 
+    @app.post("/api/compounders")
+    def api_compounders(symbols: str = ""):
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+        with compounders_lock:
+            if compounders_running.is_set():
+                return {"ok": False, "message": "a compounders screen is already running"}
+            compounders_running.set()
+        threading.Thread(
+            target=run_compounders_background, args=(sym_list,), daemon=True
+        ).start()
+        return {"ok": True, "message": "compounders screen started"}
+
+    @app.get("/api/compounders/status")
+    def api_compounders_status():
+        return {"running": compounders_running.is_set(), "last_result": state.snapshot().get("compounders")}
+
     @app.post("/api/scan/reuse", response_model=ScanReuseOut)
     def api_scan_reuse(regime: str = ""):
         regime = (regime or "").strip()
@@ -473,9 +667,20 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
                 "timestamp": s["timestamp"],
                 "regime": s.get("regime"),
                 "pick_count": len(s.get("candidates", [])),
+                "as_of": s.get("as_of"),
+                "rs_cohort_size": s.get("rs_cohort_size"),
             }
             for s in registry.all_scans()
         ]
+
+    @app.get("/api/scan/churn", response_model=ScanChurn | None)
+    def api_scan_churn():
+        """Why the latest scan's picks differ from the previous one — and
+        whether price movement can account for it at all."""
+        from ..reporting.churn import diff_latest
+
+        top_n = int(cfg.scoring.top_n) if cfg.get("scoring") else 5
+        return diff_latest(registry, top_n)
 
     @app.post("/api/daytrade")
     def api_daytrade():
@@ -529,6 +734,17 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         if record is None:
             raise HTTPException(404, f"no position {symbol.upper()}")
         return {"ok": True, "record": record}
+
+    @app.post("/api/positions/{symbol}/partial")
+    def api_record_partial(symbol: str, body: PartialIn):
+        """"Book half" acted on — appends to `partials` in positions.yaml
+        so monitor.py's post-T1 trail-the-remainder branch fires on the
+        next pass instead of repeating "BOOK HALF" forever (plan 11
+        review remediation step 16)."""
+        record = state.record_partial(symbol, body.price, body.date, body.pct)
+        if record is None:
+            raise HTTPException(404, f"no position {symbol.upper()}")
+        return {"ok": True, "position": record}
 
     @app.get("/api/portfolio")
     def api_portfolio():
@@ -662,6 +878,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
         return {
             "recommendations": [r.to_dict() for r in reco_repo.all()],
             "last_analysis": reco_repo.last_analysis(),
+            "positions": state.read_positions_raw(),
         }
 
     @app.post("/api/reco/add")

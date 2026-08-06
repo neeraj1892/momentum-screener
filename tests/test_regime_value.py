@@ -104,9 +104,13 @@ def test_follow_through_day_detected_on_day4_of_a_rally_attempt():
 
 
 def test_follow_through_day_not_detected_without_a_qualifying_day(benchmark):
+    """Plan 11 review remediation step 26: `r["detected"] in (True,
+    False)` is a tautology (every bool satisfies it) -- it can never
+    fail. The plain `benchmark` fixture has no rally-attempt/FTD pattern,
+    so detected is deterministically False; assert that directly."""
     r = follow_through_day(benchmark)
-    assert r["detected"] in (True, False)  # deterministic, no crash — shape check
-    assert "date" in r and "rally_day" in r
+    assert r["detected"] is False
+    assert r["date"] is None and r["rally_day"] is None
 
 
 def test_sector_rs_ordering(benchmark):
@@ -118,6 +122,32 @@ def test_sector_rs_ordering(benchmark):
     industries = {"A": "Tech", "B": "Tech", "C": "Metals"}
     rs = compute_sector_rs(hist, industries, benchmark, 63)
     assert rs["Tech"] > rs["Metals"]
+
+
+def test_compute_sector_rs_enriched_reports_index_sourced_provenance(benchmark):
+    """Plan 11 review remediation step 20: without provenance, a consumer
+    can't tell an index-sourced value apart from constituent averaging."""
+    from screener.regime import compute_sector_rs_enriched
+
+    hist = {"A": make_uptrend(seed=7), "B": make_downtrend(seed=9)}
+    industries = {"A": "Information Technology", "B": "Metals & Mining"}
+
+    def index_fetch_fn(ticker, lookback_days):
+        return make_uptrend(days=lookback_days, seed=3)
+
+    values, index_sourced = compute_sector_rs_enriched(
+        hist, industries, benchmark, 63, index_fetch_fn
+    )
+    assert "Information Technology" in index_sourced
+    assert "Metals & Mining" in index_sourced  # also mapped (^CNXMETAL)
+    assert isinstance(values, dict)
+
+    # no index_fetch_fn -> old constituent-only behaviour, nothing sourced
+    plain_values, plain_sourced = compute_sector_rs_enriched(
+        hist, industries, benchmark, 63, None
+    )
+    assert plain_sourced == set()
+    assert plain_values == compute_sector_rs(hist, industries, benchmark, 63)
 
 
 def test_sector_blend_changes_rs_score(cfg, uptrend, benchmark):
@@ -166,6 +196,29 @@ def test_value_vetoes_uses_sector_relative_pe_cap(cfg, benchmark):
     assert value_vetoes(df, snap, fund, cfg, industry="Information Technology") == []
     bank_vetoes = value_vetoes(df, snap, fund, cfg, industry="Financial Services")
     assert any("PE 30 above cap 22" in v for v in bank_vetoes)
+
+
+def test_value_vetoes_fmcg_sector_pe_cap_matches_real_nse_industry_string(benchmark):
+    """Plan 11 review remediation step 24e: config.yaml's shipped
+    `value.pe_max_by_sector` key was `fmcg`, but the real NSE `industry`
+    string for these names is "Fast Moving Consumer Goods" -- the
+    case-insensitive match never fired, so all ~28 such names silently
+    kept the higher base cap (35x), the exact opposite of the override's
+    intent. Uses the real, un-overridden config.yaml (not a test
+    override) so this pins the actual shipped key."""
+    from screener.config import load_config
+    from screener.sector_intelligence import SECTOR_INDEX_TICKERS
+
+    cfg = load_config(overrides={"providers": {"nse": {"enabled": False}}})
+    assert "fast moving consumer goods" in SECTOR_INDEX_TICKERS  # sanity: real key exists elsewhere too
+
+    df = make_value_setup()
+    snap = compute_snapshot(df, benchmark, cfg)
+    fund = {"pe": 40.0, "profit_margin": 0.12, "operating_cash_flow": 1e9}
+    # PE 40 clears the base cap (35x is exceeded, but the FMCG override is
+    # 45x) -- must NOT be vetoed once the key actually matches.
+    vetoes = value_vetoes(df, snap, fund, cfg, industry="Fast Moving Consumer Goods")
+    assert not any("PE" in v for v in vetoes)
 
 
 def test_value_score_quality_beats_junk(cfg, benchmark):

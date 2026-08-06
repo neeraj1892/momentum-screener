@@ -170,8 +170,9 @@ def validation_path(cfg: Config, strategy_name: str):
     from .paths import resolve
 
     pattern = "strategy_validation_{name}.json"
-    if cfg.get("strategies") and cfg.strategies.get("validation_file_pattern"):
-        pattern = str(cfg.strategies.validation_file_pattern)
+    av = cfg.strategies.auto_validate if cfg.get("strategies") else None
+    if av is not None and av.get("validation_file_pattern"):
+        pattern = str(av.validation_file_pattern)
     return resolve(pattern.format(name=strategy_name))
 
 
@@ -282,3 +283,74 @@ def save_validation(artifact: dict, cfg: Config) -> None:
     from .paths import atomic_write_json
 
     atomic_write_json(validation_path(cfg, artifact["strategy"]), artifact)
+
+
+def should_auto_enable(artifact: dict, cfg: Config) -> tuple[bool, str]:
+    """Four required conditions, ALL of them, before a strategy is ever
+    auto-enabled (plan 11 review remediation step 31) -- replacing "a
+    human asked" with "the evidence says so":
+
+    (a) `artifact["gate"]["passed"] is True` -- "insufficient holdout
+        evidence" is explicitly NOT a pass and must never enable anything;
+    (b) the artifact's `config_hash` matches the CURRENT config (same
+        staleness discipline as `narrative/backtest.py::
+        resolve_calibration`) -- a stale artifact validated a different
+        configuration;
+    (c) the artifact is newer than `auto_validate.max_artifact_age_days`;
+    (d) `auto_validate.auto_enable` is true -- producing evidence and
+        acting on it are deliberately separate risk decisions.
+
+    Returns `(should_enable, reason)` in both directions -- the reason
+    names whichever condition actually failed (or, on success, that all
+    four passed)."""
+    from .core.utils import config_fingerprint
+
+    gate = artifact.get("gate") or {}
+    if not bool(gate.get("passed")):
+        reason = gate.get("reason") or "insufficient holdout evidence"
+        return False, f"holdout gate did not pass: {reason}"
+
+    if artifact.get("config_hash") != config_fingerprint(cfg):
+        return False, "artifact's config_hash is stale (config has changed since validation)"
+
+    av = cfg.strategies.auto_validate if cfg.get("strategies") else None
+    max_age_days = int(av.max_artifact_age_days) if av else 90
+    generated = artifact.get("generated")
+    if not generated:
+        return False, "artifact has no generated timestamp"
+    try:
+        age_days = (datetime.now() - datetime.fromisoformat(generated)).days
+    except ValueError:
+        return False, "artifact's generated timestamp is unparseable"
+    if age_days > max_age_days:
+        return False, f"artifact is {age_days} days old (max {max_age_days})"
+
+    if av is None or not bool(av.auto_enable):
+        return False, "auto_enable is off (auto_validate.auto_enable: false)"
+
+    return True, "holdout gate passed, config-hash matched, artifact fresh, auto_enable on"
+
+
+def auto_enable_conditions(artifact: dict, cfg: Config) -> dict:
+    """The same four conditions `should_auto_enable` gates on, evaluated
+    independently rather than short-circuited -- step 34's audit trail
+    needs to show which of the four held even when an earlier one already
+    failed, not just the first failure reason."""
+    from .core.utils import config_fingerprint
+
+    gate = artifact.get("gate") or {}
+    av = cfg.strategies.auto_validate if cfg.get("strategies") else None
+    max_age_days = int(av.max_artifact_age_days) if av else 90
+    age_days = None
+    generated = artifact.get("generated")
+    if generated:
+        try:
+            age_days = (datetime.now() - datetime.fromisoformat(generated)).days
+        except ValueError:
+            age_days = None
+    return {
+        "gate_passed": bool(gate.get("passed")),
+        "config_hash_matched": artifact.get("config_hash") == config_fingerprint(cfg),
+        "artifact_fresh": age_days is not None and age_days <= max_age_days,
+        "auto_enable_on": bool(av.auto_enable) if av else False,
+    }

@@ -193,6 +193,16 @@ SETTINGS_SCHEMA: list[dict] = [
         }
         for name in ("momentum", "value", "intraday", *UNVALIDATED)
     ],
+    {
+        "key": "strategies.compounder.enabled",
+        "label": "Strategy: compounder",
+        "type": "boolean",
+        "section": "Strategies",
+        "help": "Screen, not a scored/ranked scan strategy -- multi-year "
+        "quality-durability check for the long-term core book. Run on "
+        "demand from the dashboard's Compounders panel or `screener "
+        "compounders`, never inside an ordinary scan.",
+    },
 ]
 
 _ALLOWED = {s["key"] for s in SETTINGS_SCHEMA}

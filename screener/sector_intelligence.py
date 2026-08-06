@@ -149,10 +149,19 @@ def compute_sector_index_rs(
         return {}
     bench_ret = float(bench_close.iloc[-1] / bench_close.iloc[-period - 1] - 1)
 
+    # `period` is trading SESSIONS (it indexes bench_close by session
+    # count below); `fetch_fn`'s second arg is CALENDAR days. A flat +30
+    # buffer was calendar days against a session count, so a holiday-heavy
+    # quarter could land short of `period` sessions returned and silently
+    # return {} for every sector (plan 11 review remediation step 24d).
+    # 7/5 converts sessions -> calendar days (weekends); +30 is the same
+    # holiday margin `nse_provider.py::get_delivery_data` uses.
+    lookback_days = int(period * 7 / 5) + 30
+
     out: dict[str, float] = {}
     for industry, ticker in tickers.items():
         try:
-            df = fetch_fn(ticker, period + 30)
+            df = fetch_fn(ticker, lookback_days)
         except Exception:
             log.warning(
                 "sector index fetch failed for %s (%s)", industry, ticker, exc_info=True
@@ -186,13 +195,20 @@ def build_sector_table(
     if not returns:
         return []
     short_w, long_w = min(windows), max(windows)
-    pct_short = percentile_rank_sectors(returns, short_w)
-    pct_long = percentile_rank_sectors(returns, long_w)
+    # Restrict to sectors with BOTH windows before ranking (plan 11 review
+    # remediation step 24d): percentile_rank_sectors ranks each sector
+    # relative to whichever OTHER sectors happen to have that window's
+    # data. If the short-window and long-window cohorts differ (e.g. one
+    # short-history index has enough bars for the 21d window but not the
+    # 126d one), adding that single sector shifts every OTHER sector's
+    # percentile rank in the window it's present in -- their quadrant can
+    # flip even though nothing about their own returns changed.
+    both = {s: r for s, r in returns.items() if short_w in r and long_w in r}
+    pct_short = percentile_rank_sectors(both, short_w)
+    pct_long = percentile_rank_sectors(both, long_w)
 
     rows = []
-    for sector in sorted(returns):
-        if sector not in pct_long:
-            continue
+    for sector in sorted(both):
         now = pct_short.get(sector, pct_long[sector])
         prior = pct_long[sector]
         rows.append(

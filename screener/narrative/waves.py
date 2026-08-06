@@ -182,11 +182,17 @@ def _invalidation(leg: WaveLeg) -> str:
 
 def wave_read(legs: list[WaveLeg], wave_confidence: float) -> dict:
     """Structured wave read (still heuristic — NOT a validated Elliott count).
-    Primary confidence comes straight from `wave_confidence` (already capped
-    ≤0.95 by Phase 2). The alternate's confidence is an independent score
-    over the same named criteria as the primary (see `_count_score`), then
-    normalised so the pair sums to at most 95 with the alternate strictly
-    lower — never an arithmetic function of the primary's number."""
+    Primary confidence comes from `wave_confidence` (structural confidence in
+    the current label). The alternate reports its OWN `_count_score` on the
+    same named criteria, bounded to the [5,95] honesty band.
+
+    The two are deliberately NOT a probability pair and do not sum to 100:
+    they answer "how well does each reading fit this leg?", not "which will
+    happen?" — `not_a_probability_pair` says so in the payload. The previous
+    version squeezed the alternate into `max(1, min(conf - 1, 95 - conf))`
+    headroom, which made it a pure function of the primary (at conf=95 the
+    alternate could only ever be 1%) — exactly what this docstring used to
+    claim it was not."""
     note = "heuristic, not a validated Elliott count"
     conf = round(wave_confidence * 100)
     if not legs:
@@ -199,16 +205,15 @@ def wave_read(legs: list[WaveLeg], wave_confidence: float) -> dict:
             },
             "alternates": [],
             "note": note,
+            "not_a_probability_pair": True,
         }
 
     last = legs[-1]
     primary_kind, alt_kind, primary_score, alt_score, prior = _resolve_counts(legs)
-    total_score = primary_score + alt_score
 
-    headroom = max(1.0, min(conf - 1, 95 - conf))
-    alt_share = (alt_score / total_score) if total_score else 0.5
-    alt_conf = int(round(min(headroom, alt_share * headroom)))
-    alt_conf = max(1, min(alt_conf, int(headroom)))
+    # `_count_score` is already bounded [5,95] by its own clamp; the alternate
+    # reports it directly instead of being derived from the primary's headroom.
+    alt_conf = int(round(max(5.0, min(95.0, alt_score))))
 
     primary_evidence = _count_evidence(last, primary_kind, prior)
     alt_evidence = _count_evidence(last, alt_kind, prior)
@@ -253,4 +258,9 @@ def wave_read(legs: list[WaveLeg], wave_confidence: float) -> dict:
             ),
         }
     ]
-    return {"primary": primary, "alternates": alternates, "note": note}
+    return {
+        "primary": primary,
+        "alternates": alternates,
+        "note": note,
+        "not_a_probability_pair": True,
+    }

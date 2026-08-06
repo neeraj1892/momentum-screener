@@ -56,6 +56,38 @@
   .reasons details[open] > summary { margin-bottom:8px; }
   #status { font-size:12px; color:var(--dim); }
   .wrap { overflow:auto; max-height:75vh; border:1px solid var(--line); border-radius:10px; }
+  /* --- Tier 1: today's actions (specs/recommendation-analyzer-revamp.md) ---
+     One verb, one number, one reason per row. No score, no grade and no
+     badge pair here by design — a reader who only reacts to buy/sell/hold
+     gets an instruction, and everything quantitative stays in the Detailed
+     view disclosure below. */
+  .changed { background:var(--card); border:1px solid var(--line);
+             border-left:3px solid var(--accent); border-radius:10px;
+             padding:10px 12px; margin-bottom:14px; }
+  .chg { font-size:12px; color:var(--dim); }
+  .chg b { color:var(--text); }
+  .agroup { margin-bottom:14px; }
+  .ghead { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .gcount { color:var(--dim); font-size:11px; }
+  .acard { background:var(--card); border:1px solid var(--line); border-radius:10px;
+           padding:10px 12px; margin-bottom:6px; }
+  .aline { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .asym { font-size:15px; font-weight:700; }
+  .anum { font-size:14px; font-weight:700; }
+  .ameta { color:var(--dim); font-size:12px; }
+  .areason { color:var(--text); font-size:12px; flex:1 1 240px; }
+  .awhy { margin-top:8px; }
+  .awhy > summary { display:inline-block; border:1px solid var(--line); color:var(--text);
+    padding:3px 9px; border-radius:8px; cursor:pointer; font-size:11px; list-style:none; }
+  .awhy > summary::-webkit-details-marker { display:none; }
+  .axes { margin:8px 0; font-size:13px; }
+  /* Thin-data and not-calibrated markers are VISIBLE text, never a tooltip:
+     hiding the score is the point of Tier 1, but it must not also hide that a
+     call rests on one period of data or on unvalidated judgement. */
+  .thin { color:var(--amber); font-size:11px; font-weight:700; }
+  .uncal { color:var(--dim); font-size:11px; font-style:italic; margin-top:4px; }
+  .quiet > summary { color:var(--dim); font-size:12px; cursor:pointer;
+                     padding:6px 0; font-weight:600; }
 </style>
 </head>
 <body>
@@ -76,14 +108,25 @@ identical quantitative standards for every source.</div>
 </div>
 <div class="sub" id="regime"></div>
 
-<h2>Comparison dashboard <span class="reasons">(click any column to sort)</span></h2>
-<div class="wrap" id="results"></div>
+<div id="changed"></div>
 
-<h2>Portfolio fit</h2>
-<div id="pfit"></div>
+<h2>What to do today</h2>
+<div class="sub">One line per call: the action, the number that matters, and why.
+Scores, filters and portfolio fit are in the Detailed view at the bottom.</div>
+<div id="actions"></div>
 
-<h2>Service analytics <span class="reasons">(reporting only — never biases scoring)</span></h2>
-<div id="analytics"></div>
+<details class="quiet">
+  <summary>Detailed view (all metrics, filters, sorting)</summary>
+
+  <h2>Comparison dashboard <span class="reasons">(click any column to sort)</span></h2>
+  <div class="wrap" id="results"></div>
+
+  <h2>Portfolio fit</h2>
+  <div id="pfit"></div>
+
+  <h2>Service analytics <span class="reasons">(reporting only — never biases scoring)</span></h2>
+  <div id="analytics"></div>
+</details>
 
 <h2>Add recommendation</h2>
 <form class="add" onsubmit="addReco(event)">
@@ -126,6 +169,15 @@ const VERDICT_CLASS = {'Strong Buy':'g','Buy':'g','Accumulate':'b','Watchlist':'
   'Wait for Pullback':'a','Too Late':'a','Avoid':'r','Expired':'r'};
 const HEALTH_CLASS = {'Still attractive':'g','Improved':'g','Neutral':'n',
   'Too extended':'a','Deteriorated':'r','Expired':'r','Already achieved target':'b'};
+
+// Urgency order — mirrors decision.CALL_ORDER on the backend, which is the
+// source of truth. Groups from HOLD downward need no action today, so they
+// collapse to a count instead of a list.
+const CALL_ORDER = ['SELL','BOOK PARTIAL','BUY NOW','BUY IN PARTS','REVIEW','WAIT',
+  'HOLD','WATCH','BOOKED','AVOID','SKIP'];
+const QUIET_FROM = CALL_ORDER.indexOf('HOLD');
+const CALL_CLASS = {'SELL':'r','BOOK PARTIAL':'a','BUY NOW':'g','BUY IN PARTS':'g',
+  'REVIEW':'a','WAIT':'a','HOLD':'b','WATCH':'n','BOOKED':'b','AVOID':'r','SKIP':'n'};
 
 const numFilter = key => `<input type="number" placeholder="min" value="${FILTERS[key]}" style="width:100%" onchange="FILTERS.${key}=this.value; render(STATE)">`;
 const FILTER_UI = {
@@ -224,6 +276,102 @@ function scoreStory(r, symbol, history) {
 
 const badgeTitle = (raw, r, reasonField) => (r && r[reasonField]) ? r[reasonField] : raw;
 
+// ---- Tier 1: today's actions (specs/recommendation-analyzer-revamp.md) ----
+
+const band = (v, hi, mid) => v==null ? 'unknown' : v>=hi ? 'strong' : v>=mid ? 'fair' : 'weak';
+const BIZ_WORD = {strong:'strong', fair:'decent', weak:'weak', unknown:'unclear'};
+const PX_WORD = {strong:'a good moment to act', fair:'an average moment',
+                 weak:'a poor moment to act', unknown:'unclear'};
+
+/* The two axes as WORDS — the numbers stay in the Detailed view. Both honesty
+   markers are rendered as visible text, not tooltips: a reader who only sees a
+   verb still has to be told when it rests on one period of data, or on
+   judgement that was never back-tested. */
+function axesSentence(r) {
+  const thin = r.conviction_basis === 'single-period';
+  const basisTxt = thin
+    ? ' <span class="thin">(judged on one period only — no multi-year record available)</span>'
+    : ' <span class="ameta">(backed by a multi-year record)</span>';
+  const uncal = r.call_calibrated ? '' :
+    `<div class="uncal">This call comes from declared judgement, not a measured
+     back-tested edge — a starting point for your own decision, not a verdict.</div>`;
+  return `<div class="axes"><b>Business:</b> ${BIZ_WORD[band(r.conviction,70,50)]}${basisTxt}.
+    <b>Price today:</b> ${PX_WORD[band(r.timing,70,50)]}.${uncal}</div>`;
+}
+
+/* The one number that matters for THIS verb — a share count for a buy, a
+   price level for a wait, a P&L for something already held. Never all three. */
+function actionNumber(r, pos) {
+  if (r.size && r.size.qty) {
+    const t = r.size.tranches
+      ? ` — ${r.size.tranches} tranches of ~${fmt(r.size.qty_per_tranche)}` : '';
+    return `buy ${fmt(r.size.qty)} share${r.size.qty===1?'':'s'} (₹${fmt(r.size.position_value)})${t}`;
+  }
+  if (r.wait_for_price != null) return `wait for ₹${fmt(r.wait_for_price)} or below`;
+  if (r.position) {
+    const q = (pos && pos.qty) ? `${fmt(pos.qty)} shares ` : '';
+    const u = r.position.unrealized_pct;
+    return `you hold ${q}@ ₹${fmt(r.position.entry_price)}`
+      + (u==null ? '' : ` · <span class="${u>=0?'pos':'neg'}">${u>=0?'+':''}${fmt(u)}%</span>`);
+  }
+  return '';
+}
+
+function actionCard(r, rec, pos) {
+  return `<div class="acard">
+    <div class="aline">
+      <span class="asym">${r.symbol}</span>
+      <span class="anum">₹${fmt(r.entry_validation.current_price)}</span>
+      <span class="ameta">${actionNumber(r, pos)}</span>
+      <span class="areason">${r.call_headline || r.call_reason || ''}</span>
+    </div>
+    <details class="awhy"><summary>Why?</summary>
+      ${axesSentence(r)}
+      <div class="axes">${r.call_reason || ''}</div>
+      ${scoreStory(r, r.symbol, rec ? rec.history : null)}
+      ${rec ? quarterlyOverrideForm(rec) : ''}
+    </details>
+  </div>`;
+}
+
+function renderActions(results, recById, posBySymbol) {
+  if (!results.length) {
+    $('actions').innerHTML = '<div class="empty">Run an analysis to see what to do.</div>';
+    return;
+  }
+  const groups = {};
+  for (const r of results) (groups[r.call] || (groups[r.call] = [])).push(r);
+  let h = '';
+  CALL_ORDER.forEach((call, i) => {
+    const rows = groups[call];
+    if (!rows || !rows.length) return;
+    const head = `<span class="badge ${CALL_CLASS[call]||'n'}">${gloss('call', call)}</span>
+                  <span class="gcount">${rows.length}</span>`;
+    const cards = rows.map(r =>
+      actionCard(r, recById[r.id], posBySymbol[r.symbol])).join('');
+    // Low-urgency groups collapse: nothing here needs doing today.
+    h += i >= QUIET_FROM
+      ? `<div class="agroup"><details class="quiet"><summary>${gloss('call', call)} (${rows.length})</summary>${cards}</details></div>`
+      : `<div class="agroup"><div class="ghead">${head}</div>${cards}</div>`;
+  });
+  $('actions').innerHTML = h;
+}
+
+function renderChanged(results) {
+  const moved = results.filter(r => r.changed);
+  if (!moved.length) { $('changed').innerHTML = ''; return; }
+  const since = moved.map(r => r.changed.since).sort()[0];
+  // driver goes on its own line: the glossed call labels already contain
+  // em-dashes, so chaining another one onto the same line reads as gibberish
+  const lines = moved.map(r =>
+    `<div class="chg"><b>${r.symbol}</b>: ${gloss('call', r.changed.from)} →
+     <b>${gloss('call', r.changed.to)}</b><br><span class="ameta">${r.changed.driver}</span></div>`
+  ).join('');
+  $('changed').innerHTML = `<div class="changed">
+    <div class="chg"><b>${moved.length} call${moved.length===1?'':'s'} changed</b>
+    since ${since}</div>${lines}</div>`;
+}
+
 async function load() {
   const s = await (await fetch('/api/reco/state')).json();
   STATE = s;
@@ -247,6 +395,16 @@ function render(s) {
   const filteredRecs = activeSvc ? recs.filter(r => r.service === activeSvc) : recs;
 
   const byId = Object.fromEntries(results.map(r=>[r.id,r]));
+
+  // Tier 1 renders from the same filtered set as the table, so the service
+  // filter applies to both and the two tiers can never disagree.
+  const recById = Object.fromEntries(filteredRecs.map(r=>[r.id,r]));
+  const posBySymbol = Object.fromEntries(
+    (s.positions||[]).map(p=>[String(p.symbol).toUpperCase(), p]));
+  const shown = results.filter(r=>recById[r.id]);
+  renderChanged(shown);
+  renderActions(shown, recById, posBySymbol);
+
   if (!filteredRecs.length) {
     $('results').innerHTML = '<div class="empty">No recommendations yet — add one below or bulk-import.</div>';
   } else {
@@ -263,6 +421,7 @@ function render(s) {
         stopLoss: r?r.entry_validation.stop_loss:null,
         rr: r?r.entry_validation.reward_risk:null,
         ageDays: r?r.timeline.age_days:null,
+        call: r?r.call:'—',
         horizon: (rec.metadata && rec.metadata.horizon) || null};
     });
     rows = rows.filter(x =>
@@ -284,11 +443,12 @@ function render(s) {
       if (va==null) return 1; if (vb==null) return -1;
       return (va<vb?-1:va>vb?1:0)*(sortAsc?1:-1);
     });
-    const cols = [['rank','#'],['symbol','Stock'],['score','Score'],
+    const cols = [['rank','#'],['symbol','Stock'],['call','Action'],['score','Score'],
       ['expret','Potential upside %'],['current','Price now'],['dist','vs your entry %'],
       ['target','Target ₹'],['stopLoss','Stop-loss ₹'],['rr','Reward : Risk'],['ageDays','Since call'],
       ['horizon','Timeline'],['health','Status'],['verdict','What to do']];
     const COL_HELP = {
+      call: 'The single action from the decision layer — this is what the action list above shows',
       expret: 'Expected percentage return if the target is hit',
       dist: 'Percentage change from the original entry price',
       target: 'Price at which the call aims to book profit',
@@ -303,6 +463,8 @@ function render(s) {
       h += `<tr>
         <td>${x.rank===999?'—':x.rank}</td>
         <td><b>${x.symbol}</b><br><span class="reasons">${x.rec.rec_type}</span></td>
+        <td><span class="badge ${CALL_CLASS[x.call]||'n'}" title="${badgeTitle(x.call,x.r,'call_reason')}">${gloss('call',x.call)}</span>
+            ${x.r&&x.r.conviction_basis==='single-period'?'<br><span class="thin">1-period data</span>':''}</td>
         <td><b style="font-size:20px">${fmt(x.score)}</b> <span class="reasons">${x.grade||'—'}</span></td>
         <td>${fmt(x.expret)}</td><td>₹${fmt(x.current)}</td>
         <td class="${x.dist>0?'pos':x.dist<0?'neg':''}">${x.dist==null?'—':(x.dist>0?'+':'')+fmt(x.dist)}</td>

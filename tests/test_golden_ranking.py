@@ -54,6 +54,25 @@ folding today's close into the high), and WIPRO's momentum candidate now
 fails the risk_reward gate (recommender.py's resistance-distance math
 uses the same corrected high_52w) and drops out of the ranking entirely,
 picking up a risk_reward rejection alongside its prior value_veto.
+
+Updated 2026-08-05 (plan 11 review remediation, Phase 3 step 14):
+`build_trade_plan` used to compute the stop floor, resistance-distance
+upside, and entry zone from `close`, then apply the resulting percentage
+to `base = entry` in `assemble_plan` — for a pending buy-stop (entry above
+close), this made `target_2 = entry * high_52w / close`, mathematically
+guaranteed ABOVE the very resistance level that was supposed to cap it.
+Fixed by deriving stop/upside/entry-zone from `entry` throughout (entry is
+what actually gets filled). WIPRO's healthy-uptrend fixture has a pending
+breakout (`already_triggered` False, entry = the 20-day high, above
+today's close): its resistance-distance is now measured from that higher
+entry instead of close, shrinking just enough to clear the risk_reward
+gate it was previously just under — WIPRO rejoins the momentum ranking,
+losing its risk_reward rejection but keeping its value_veto one (the value
+strategy still correctly rejects it; that gate is unrelated to this fix).
+It ranks second (momentum, regime-favored) behind RELIANCE by score, ahead
+of TCS (value, higher raw score but not the favored mode). RELIANCE and
+TCS are both already-triggered (entry == close), so their trade plans and
+scores are unaffected — only WIPRO's numbers move.
 """
 
 import pytest
@@ -62,8 +81,8 @@ from screener.config import load_config
 from tests.conftest import make_bull_benchmark, make_healthy_uptrend
 from tests.test_regime_value import ModeStub
 
-GOLDEN_RANKING = ["RELIANCE", "TCS"]
-GOLDEN_SCORES = {"RELIANCE": 83.67, "TCS": 87.86}
+GOLDEN_RANKING = ["RELIANCE", "WIPRO", "TCS"]
+GOLDEN_SCORES = {"RELIANCE": 83.67, "WIPRO": 83.11, "TCS": 87.86}
 GOLDEN_COMPONENTS = {
     "RELIANCE": {
         "trend": 90.0,
@@ -72,6 +91,14 @@ GOLDEN_COMPONENTS = {
         "relative_strength": 71.2,
         "fundamentals": 92.9,
         "risk": 79.2,
+    },
+    "WIPRO": {
+        "trend": 90.0,
+        "momentum": 88.4,
+        "volume": 89.7,
+        "relative_strength": 50.3,
+        "fundamentals": 92.9,
+        "risk": 79.9,
     },
     "TCS": {
         "quality": 92.9,
@@ -86,7 +113,6 @@ GOLDEN_REJECTIONS = {
     ("INFY", "value_veto"),
     ("RELIANCE", "value_veto"),
     ("WIPRO", "value_veto"),
-    ("WIPRO", "risk_reward"),
 }
 GOLDEN_REGIME = ("bull", "Bull")
 

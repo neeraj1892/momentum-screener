@@ -45,6 +45,13 @@ class NarrativeResult:
     narrative_score: float
     evidence_score: float
     risk_score: float
+    # how many timeframes actually supplied a stage, and whether alignment was
+    # therefore TESTED rather than merely uncontradicted (confluence.py)
+    timeframes_effective: int = 0
+    structural_confirmed: bool = False
+    # False when too little of the risk model's weight was available to score
+    # (risk.py) — the reading is a neutral placeholder, not a low-risk finding
+    risk_sufficient: bool = True
     bullish_evidence: list = field(default_factory=list)
     bearish_evidence: list = field(default_factory=list)
     weighted_evidence: list = field(default_factory=list)
@@ -60,6 +67,12 @@ class NarrativeResult:
     exit: str = ""
     timeline: str = ""
     trend_long: str = "Unknown"
+    # "monthly" when a genuine long_df/long_benchmark backed the monthly
+    # resample, "daily-derived" when it fell back to the ordinary
+    # ~400-day df (plan 11 review remediation step 27) -- so a thin,
+    # daily-chart-in-costume read can never again masquerade as a real
+    # long-term one.
+    trend_long_basis: str = "daily-derived"
     trend_intermediate: str = "Unknown"
     trend_short: str = "Unknown"
     trend_aligned: bool = False
@@ -259,6 +272,11 @@ def analyze_narrative(
     horizons = playbook["horizons"] if playbook else dict(_NEUTRAL_HORIZONS)
     timelines = build_timelines(daily_legs, df.index, stage_num, horizons, cfg)
 
+    # Each input is already inside the [5,95] honesty band by construction
+    # (`honest_scale` rescales rather than clamps, so the band no longer eats
+    # cross-sectional resolution at the top). The bounds below are retained as
+    # a cheap guard that validate.py's range rule can rely on, not as the
+    # mechanism producing them.
     structural_quality = round(min(95.0, max(5.0, wave_confidence * 100)), 1)
     narrative_score = round(
         min(
@@ -354,6 +372,9 @@ def analyze_narrative(
         dominant_timeframe=confluence["dominant_timeframe"],
         structural_consistency=confluence["consistent"],
         confluence_score=confluence["confluence_score"],
+        timeframes_effective=confluence.get("timeframes_effective", 0),
+        structural_confirmed=bool(confluence.get("confirmed")),
+        risk_sufficient=bool(risk.get("sufficient", True)),
         structural_quality=structural_quality,
         narrative_score=narrative_score,
         evidence_score=evidence["evidence_score"],
@@ -376,6 +397,7 @@ def analyze_narrative(
         exit=exit_plan,
         timeline=timeline,
         trend_long=trend["long_term"],
+        trend_long_basis="monthly" if long_df is not None else "daily-derived",
         trend_intermediate=trend["intermediate"],
         trend_short=trend["short_term"],
         trend_aligned=trend["aligned"],

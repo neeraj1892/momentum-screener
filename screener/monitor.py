@@ -334,17 +334,28 @@ def _weekly_close_below_150ma(df: pd.DataFrame, snapshot: dict) -> bool:
     return float(weekly["close"].iloc[-1]) < sma150
 
 
-def _core_trail_stop(since: pd.DataFrame, snapshot: dict, cfg: Config) -> float:
+def _core_trail_stop(since: pd.DataFrame, snapshot: dict, cfg: Config) -> float | None:
     """Ratcheting trail = max(150-day MA, high-water mark - trail_atr_mult *
     ATR) — ported from `backtest/engine.py`'s `exit_mode: "trail"` ratchet
     (engine.py:113-133: `hw - trail_mult * entry_atr`), but WITHOUT that
     mode's `2 * max_holding_days` time cap (engine.py:137): the core book
     has no hold-time limit at all, by design (plan 11 step 26). High-water
     is the highest high since entry — the same window `mfe_pct` already
-    uses in the trading-book ladder above, not a new computation."""
+    uses in the trading-book ladder above, not a new computation.
+
+    Returns None when the 150-day MA hasn't formed yet (< 150 bars of
+    history) — `snapshot.get("sma150") or 0.0` used to not guard this at
+    all (NaN is truthy), so `max(nan, x)` propagated NaN into
+    `stage_trail_stop`, and a JSON-serialized NaN made `POST /api/refresh`
+    return 500 for any core-book position on a stock listed under ~7
+    months (plan 11 review remediation step 15) — the sibling
+    `_weekly_close_below_150ma` already guards this correctly with
+    `sma150 != sma150`."""
     tc = cfg.targets_core if cfg.get("targets_core") else None
     trail_mult = float(tc.trail_atr_mult) if tc else 2.5
-    sma150 = snapshot.get("sma150") or 0.0
+    sma150 = snapshot.get("sma150")
+    if sma150 is None or sma150 != sma150:
+        return None
     high_water = float(since["high"].max()) if len(since) else float(snapshot["close"])
     atr_val = snapshot.get("atr") or 0.0
     return max(sma150, high_water - trail_mult * atr_val)
@@ -420,6 +431,7 @@ def _evaluate_core_position(pos: dict, df: pd.DataFrame, snapshot: dict,
             "core book, no holding-period clock)"
         )
 
+    trail_stop = _core_trail_stop(since, snapshot, cfg)
     return {
         "symbol": pos["symbol"],
         "book": "core",
@@ -433,7 +445,7 @@ def _evaluate_core_position(pos: dict, df: pd.DataFrame, snapshot: dict,
         "months_held": months_held,
         "stage": stage_num,
         "sub_stage": sub_stage,
-        "stage_trail_stop": round(_core_trail_stop(since, snapshot, cfg), 2),
+        "stage_trail_stop": round(trail_stop, 2) if trail_stop is not None else None,
         "reasons": reasons,
     }
 

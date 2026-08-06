@@ -59,6 +59,10 @@ def test_weekly_stage_none_without_long_history(cfg):
     result = analyze_narrative("TEST", short_df, short_bench, snap, cfg)
     assert result is not None
     assert result.timeframe_views.get("weekly", {}).get("stage") is None
+    # plan 11 review remediation step 27: the dashboard's "Long-term"
+    # label must self-report this is the thin, daily-derived fallback,
+    # not a genuine monthly read wearing a costume.
+    assert result.trend_long_basis == "daily-derived"
 
 
 def test_weekly_stage_is_real_and_independent_of_the_daily_read(cfg):
@@ -82,3 +86,6 @@ def test_weekly_stage_is_real_and_independent_of_the_daily_read(cfg):
     weekly_stage = result.timeframe_views["weekly"]["stage"]
     assert weekly_stage == 2  # the genuine weekly read — different from daily
     assert weekly_stage != result.stage
+    # plan 11 review remediation step 27: a genuine long_df backs this
+    # read, so the chip must say so rather than "daily-derived".
+    assert result.trend_long_basis == "monthly"

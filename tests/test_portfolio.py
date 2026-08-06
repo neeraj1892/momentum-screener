@@ -2,6 +2,7 @@
 
 from screener.config import load_config
 from screener.core.portfolio import (
+    portfolio_summary,
     position_summary,
     tax_treatment,
     weighted_avg_cost,
@@ -72,6 +73,25 @@ def test_xirr_none_for_fewer_than_two_flows():
     assert xirr([("2024-01-01", -100.0)]) is None
 
 
+def test_xirr_none_for_same_day_cashflows_not_the_initial_guess():
+    """Plan 11 review remediation step 12: same-day cashflows give npv a
+    zero derivative everywhere, so the old code broke on iteration 1 and a
+    scale-dependent abs(npv)<1.0 backstop accepted the unconverged initial
+    guess -- a position opened today used to display +10% XIRR on a same-
+    day ₹0 P&L (npv is a flat function of rate for zero-duration flows, so
+    it can spuriously look "close enough to zero" for one guess but not
+    another)."""
+    assert xirr([("2026-08-04", -100000.0), ("2026-08-04", 0.0)], guess=0.42) is None
+    assert xirr([("2026-08-04", -100000.0), ("2026-08-04", 100000.0)], guess=0.42) is None
+
+
+def test_xirr_none_for_total_loss_not_a_clamped_value():
+    """A 100% loss (final value 0) must return None, not the -0.999 domain
+    clamp masquerading as a real rate."""
+    result = xirr([("2024-01-01", -100000.0), ("2026-01-01", 0.0)])
+    assert result is None
+
+
 def test_tax_treatment_ltcg_vs_stcg():
     stcg = tax_treatment("2026-01-01", "2026-06-01", qty=10, cost_price=100.0,
                          current_price=150.0, ltcg_pct=12.5, stcg_pct=20.0)
@@ -117,3 +137,41 @@ def test_position_summary_multi_tranche_cost_and_dividends():
     assert s["dividend_income"] == 80.0  # 2.0 * 40 qty; pre-tranche dividend excluded
     assert len(s["tax_lots"]) == 2
     assert s["xirr_pct"] is not None
+
+
+def test_position_summary_returns_none_money_fields_when_qty_unknown():
+    """Plan 11 review remediation step 11: qty is optional; with it
+    missing, avg_price/current_price are PER-SHARE prices, not portfolio
+    money -- must never be reported as cost_basis/market_value."""
+    cfg = load_config(overrides={"providers": {"nse": {"enabled": False}}})
+    pos = {"symbol": "BBB", "entry_price": 100.0, "entry_date": "2026-01-01", "qty": None}
+    s = position_summary(pos, current_price=150.0, dividends=None, cfg=cfg,
+                         as_of="2026-08-01")
+    assert s["qty"] is None
+    assert s["cost_basis"] is None
+    assert s["market_value"] is None
+    assert s["unrealized_pnl"] is None
+    assert s["qty_unknown"] is True
+    assert s["reason"] == "qty_unknown"
+
+
+def test_portfolio_summary_excludes_qty_unknown_rows_from_totals():
+    cfg = load_config(overrides={"providers": {"nse": {"enabled": False}}})
+    positions = [
+        {"symbol": "AAA", "entry_price": 100.0, "entry_date": "2026-01-01", "qty": 10},
+        {"symbol": "BBB", "entry_price": 200.0, "entry_date": "2026-01-01", "qty": None},
+    ]
+    prices = {"AAA": 120.0, "BBB": 250.0}
+    result = portfolio_summary(positions, prices, {}, cfg, as_of="2026-08-01")
+
+    aaa = next(r for r in result["positions"] if r["symbol"] == "AAA")
+    bbb = next(r for r in result["positions"] if r["symbol"] == "BBB")
+    assert bbb["qty_unknown"] is True
+    assert bbb["cost_basis"] is None and bbb["market_value"] is None
+    assert bbb["allocation_pct"] is None
+
+    # totals equal the qty-bearing row alone
+    assert result["totals"]["cost_basis"] == aaa["cost_basis"] == 1000.0
+    assert result["totals"]["market_value"] == aaa["market_value"] == 1200.0
+    # allocation_pct sums to 100 across included rows only (just AAA here)
+    assert aaa["allocation_pct"] == 100.0

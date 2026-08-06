@@ -1,7 +1,9 @@
+import numpy as np
 import pandas as pd
 import pytest
 
 from screener.data.provider import MarketDataProvider
+from screener.indicators.engine import compute_snapshot
 from screener.monitor import evaluate_position, load_positions
 from tests.conftest import (
     make_downtrend,
@@ -97,6 +99,37 @@ def test_expired_holding_period(cfg, bench):
     r = evaluate_position(pos, StubProvider(df), bench, cfg)
     assert r["verdict"] in ("EXIT", "BOOK")
     assert any("expired" in x for x in r["reasons"])
+
+
+def test_swing_position_expires_on_its_own_window_not_the_global_default(cfg):
+    """Plan 11 review remediation step 28: `strategies.{momentum,swing}.
+    max_hold_days` (monitor.py's `_max_hold_days`, plan 11 step 20) had
+    zero test coverage across the 600-test suite. `strategies.swing.
+    max_hold_days` is 15 in config.yaml, vs the global
+    `targets.holding_days_max` of 30 -- held 20 sessions, a swing position
+    must expire (15 < 20) while an otherwise-identical position with no
+    recorded strategy (falling back to the global default) must not
+    (20 < 30)."""
+    bench = make_ohlcv(daily_drift=0.0004, daily_vol=0.008, seed=1)
+    df = make_ohlcv(daily_drift=0.0003, daily_vol=0.006, seed=5)
+    entry_date = df.index[-21]
+    entry_price = float(df["close"].loc[entry_date])
+
+    swing_pos = {
+        "symbol": "TEST", "entry_price": entry_price, "entry_date": entry_date,
+        "stop_loss": entry_price * 0.7, "target": entry_price * 2.0,
+        "strategy": "swing",
+    }
+    r_swing = evaluate_position(swing_pos, StubProvider(df), bench, cfg)
+    assert r_swing["sessions_held"] == 20
+    assert r_swing["verdict"] in ("EXIT", "BOOK")
+    assert any("expired" in x and "max 15" in x for x in r_swing["reasons"])
+
+    default_pos = dict(swing_pos, strategy=None)
+    r_default = evaluate_position(default_pos, StubProvider(df), bench, cfg)
+    assert r_default["sessions_held"] == 20
+    assert r_default["verdict"] == "HOLD"
+    assert not any("expired" in x for x in r_default["reasons"])
 
 
 def test_healthy_pullback_holds_with_trail_never_exit(cfg, bench):
@@ -206,6 +239,91 @@ def test_core_book_stage2_hold_reports_stage_trail_stop(cfg, bench):
     assert r["verdict"] == "HOLD"
     assert r["stage"] == 2
     assert "stage_trail_stop" in r
+
+
+def test_core_book_short_history_reports_none_trail_stop_not_nan(cfg, bench):
+    """Plan 11 review remediation step 15: `snapshot.get("sma150") or 0.0`
+    doesn't guard NaN (NaN is truthy), so `max(nan, x)` used to propagate
+    NaN into stage_trail_stop for any core-book position on a stock listed
+    under ~150 sessions (~7 months) -- and a JSON-serialized NaN crashes
+    /api/refresh with a 500. A 120-bar history has no 150-day MA yet."""
+    df = make_uptrend(days=120, seed=7)
+    close = float(df["close"].iloc[-1])
+    pos = _pos(entry_price=close * 0.9, days_ago=60, stop=close * 0.3)
+    pos["book"] = "core"
+    r = evaluate_position(pos, StubProvider(df), bench, cfg)
+    assert r["stage_trail_stop"] is None
+    import json
+
+    json.dumps(r)  # must not raise -- None serializes fine, NaN does not
+
+
+def _stage2_advance_with_pullbacks(seed: int = 11):
+    """A ~2-year Stage-2 advance built from 5 rise-then-pullback-to-20EMA
+    cycles, followed by a topping tail -- the fixture plan 11 required but
+    never got (plan 11 review remediation step 27). The closest prior
+    tests used a flat 400-bar fixture with zero EMA touches and evaluated
+    only the single final bar; this one has genuine healthy pullbacks and
+    is walked forward day by day."""
+    rng = np.random.default_rng(seed)
+    closes = [100.0]
+    for _cycle in range(5):
+        for _ in range(65):  # rise leg
+            closes.append(closes[-1] * (1 + rng.normal(0.006, 0.004)))
+        for _ in range(25):  # pullback leg, toward the 20-EMA
+            closes.append(closes[-1] * (1 + rng.normal(-0.004, 0.003)))
+    for _ in range(150):  # topping tail
+        closes.append(closes[-1] * (1 + rng.normal(0.0002, 0.006)))
+    closes = np.array(closes[1:])
+    days = len(closes)
+    idx = pd.bdate_range(end="2026-07-31", periods=days)
+    spread = np.abs(rng.normal(0.004, 0.0015, days))
+    df = pd.DataFrame(
+        {
+            "open": np.concatenate([[closes[0]], closes[:-1]]),
+            "high": closes * (1 + spread),
+            "low": closes * (1 - spread),
+            "close": closes,
+            "volume": 1_000_000 * np.exp(rng.normal(0, 0.2, days)),
+        },
+        index=idx,
+    )
+    bench = make_ohlcv(daily_drift=0.0004, daily_vol=0.008, seed=1, days=days)
+    return df, bench
+
+
+def test_core_book_stage2_advance_never_exits_until_stage3(cfg):
+    """Walk a genuine 2-year Stage-2 advance (5 healthy pullbacks to the
+    20-EMA) in 10-day steps: the core book must record zero EXIT verdicts
+    for as long as it stays in Stage 2, stopping the walk at the first
+    Stage-3 reading (this seed's advance holds Stage 2 through day ~500,
+    flipping to Stage 3 by day 509) rather than asserting anything about
+    the noisy topping zone beyond it."""
+    from screener.stage import classify_stage
+
+    df, bench = _stage2_advance_with_pullbacks()
+    entry_date = df.index[0] - pd.tseries.offsets.BDay(1)
+    entry_price = float(df["close"].iloc[0]) * 0.5
+    stage3_first_seen = None
+
+    for end in range(259, 525, 10):  # 259 -> enough bars for a 150-day MA
+        window = df.iloc[: end + 1]
+        bench_window = bench.iloc[: end + 1]
+        snap = compute_snapshot(window, bench_window, cfg)
+        stage = classify_stage(window, snap, cfg)
+        if stage is None:
+            continue
+        if stage["stage"] == 3:
+            stage3_first_seen = end
+            break
+        assert stage["stage"] == 2, f"unexpected stage {stage['stage']} at day {end}"
+
+        pos = {"symbol": "TEST", "entry_price": entry_price, "entry_date": entry_date,
+               "stop_loss": entry_price * 0.3, "book": "core"}
+        r = evaluate_position(pos, StubProvider(window), bench_window, cfg)
+        assert r["verdict"] != "EXIT", f"unexpected EXIT at day {end}"
+
+    assert stage3_first_seen is not None, "fixture never reached Stage 3 -- adjust cycle lengths"
 
 
 def test_core_book_stage3_with_distribution_is_reduce(cfg, bench):

@@ -6,25 +6,77 @@ from __future__ import annotations
 class RankingService:
     @staticmethod
     def rank_candidates(
-        candidates: list[dict], favored_mode: str | None = None
+        candidates: list[dict],
+        favored_mode: str | None = None,
+        tie_epsilon: float = 0.0,
+        incumbents: frozenset | None = None,
     ) -> list[dict]:
         """Deterministic global ranking. If favored_mode is given, its
         candidates rank first among equals (regime-favored tie-break) —
-        mode is a ranking hint, not a filter."""
+        mode is a ranking hint, not a filter.
+
+        `tie_epsilon` > 0 treats candidates whose composite scores are within
+        epsilon as genuinely tied, because the model cannot resolve them:
+        measured on a 40-symbol run, 23 of 39 adjacent rank pairs were closer
+        together than the drift caused by the RS cohort alone, and 2 were exact
+        ties decided by nothing but alphabetical symbol order. Tied candidates
+        are annotated with `tied_with` so a caller need not present a
+        false strict order.
+
+        `incumbents` (symbols in the previous scan's picks) win those ties, so
+        a pick is not swapped out for a challenger the model cannot actually
+        tell apart. This makes the result depend on the previous scan, so it is
+        OPT-IN: backtest and calibration paths must not pass it, or their
+        results become self-referential.
+        """
         if favored_mode is None:
-            return sorted(
+            ordered = sorted(
                 candidates,
                 key=lambda c: (-c["score"]["total"], -c["confidence"], c["symbol"]),
             )
-        return sorted(
-            candidates,
-            key=lambda c: (
-                c.get("mode") != favored_mode,
-                -c["score"]["total"],
-                -c["confidence"],
-                c["symbol"],
-            ),
-        )
+        else:
+            ordered = sorted(
+                candidates,
+                key=lambda c: (
+                    c.get("mode") != favored_mode,
+                    -c["score"]["total"],
+                    -c["confidence"],
+                    c["symbol"],
+                ),
+            )
+        if tie_epsilon <= 0:
+            return ordered
+        return RankingService._apply_tie_bands(ordered, tie_epsilon, incumbents)
+
+    @staticmethod
+    def _apply_tie_bands(
+        ordered: list[dict], tie_epsilon: float, incumbents: frozenset | None
+    ) -> list[dict]:
+        """Group the already-ordered list into within-epsilon bands, promote
+        incumbents inside each band, and annotate the band members."""
+        incumbents = incumbents or frozenset()
+        bands: list[list[dict]] = []
+        for cand in ordered:
+            if bands and (
+                bands[-1][0]["score"]["total"] - cand["score"]["total"] <= tie_epsilon
+            ):
+                bands[-1].append(cand)
+            else:
+                bands.append([cand])
+
+        out: list[dict] = []
+        for band in bands:
+            if len(band) > 1:
+                # stable: preserves the score order within the band, only
+                # lifting incumbents above challengers they're tied with
+                band = sorted(band, key=lambda c: c["symbol"] not in incumbents)
+                symbols = [c["symbol"] for c in band]
+                for cand in band:
+                    cand["tied_with"] = [s for s in symbols if s != cand["symbol"]]
+            else:
+                band[0].pop("tied_with", None)
+            out.extend(band)
+        return out
 
 
 class ExplainabilityService:

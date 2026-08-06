@@ -79,7 +79,7 @@ Enabling any of these today is safe — the platform reports them as "implementa
 
 Providers declare **capabilities** → the feature engine computes only **features** whose capabilities exist → each strategy declares **required features** and disables itself when they're missing:
 
-- `eod_prices` → price history, EMA alignment, ATR, volatility, beta, RS (+ full RS line, RS-at-new-high), sector strength, breadth, liquidity, patterns (incl. pullback-reclaim, breakout-retest, multi-leg VCP), zigzag pivots → powers all seven strategies.
+- `eod_prices` → price history, EMA alignment, ATR, volatility, beta, RS (+ full RS line, RS-at-new-high), sector strength, breadth, liquidity, patterns (incl. pullback-reclaim, multi-leg VCP), zigzag pivots → powers all seven strategies. (`filters/patterns.py::breakout_retest` is implemented and unit-tested but has no production caller yet — not part of any strategy or the watchlist today.)
 - `fundamentals_basic` → fundamental quality, valuation, earnings growth, institutional ownership, dividend yield → **required by the Value strategy** (it disables without them); optional boost for Momentum.
 - `delivery_data` → delivery % as a 5d/20d **trend**, not a single day's reading → feeds Momentum's and the Reco Analyzer's volume scoring.
 - `fii_dii_flows` → a mild regime-confidence tilt on strongly one-sided FII flow (`regime.py::fii_dii_tilt`) — the first real consumer; an uncalibrated literature prior, clearly labelled.
@@ -114,8 +114,8 @@ Global flags: `--config path/to/config.yaml`, `--refresh` (ignore caches).
 | `reco analyze` | Score every imported recommendation: 9 components, regime fit, health, verdict, entry validation, portfolio fit, advisory-vs-system comparison. |
 | `reco add/remove/list/analytics/map/mappings` | Manual entry, service performance analytics, ticker-mapping management. |
 | `validate-strategy NAME` | Strategy-agnostic walk-forward validation harness: builds the same feature set any strategy consumes, walks the candidate's own stop/T1/T2, and gates on an embargo-purged, FDR-disciplined, bootstrap-CI holdout — the exact machinery `narrative-backtest` uses, generalized to any strategy. Writes `strategy_validation_<name>.json`; never flips the strategy on by itself. `--years`/`--symbols` scope the run. |
-| `compounders` | Quality-durability screen for the long-term core book: ROE consistency across years, clean multi-year EPS/revenue CAGR, falling D/E, OCF/PAT, positive sector RS, genuine weekly Stage 2 — deliberately skips the momentum risk vetoes (parabolic/RSI/beta exclusions would wrongly exclude real compounders). Outputs a ranked list with a 3-level tranche plan (initial / add-on-pullback / add-on-breakout) and no fixed price target. Labelled "screen, not backtested advice." |
-| `narrative-backtest` | Point-in-time replay backtest of the Stage + Wave narrative engine: 3 pre-registered primary hypotheses (stage separation, action-within-Stage-2, risk-vs-drawdown), each reported with a Newey-West t-stat, block-bootstrap CI, survivorship-sensitivity bound, and a regime-conditional breakdown, plus an exploratory cross-sectional IC panel (sign-consistent, FDR-disciplined) and a parameter-sensitivity plateau/spike verdict. `--mode report` is read-only; `--mode fit` gates a calibration write behind an embargoed holdout. Exposed in the dashboard behind an "Advanced" toggle — `fit` mode requires typing a confirmation phrase, since it can change future narrative scores. |
+| `compounders` | Quality-durability screen for the long-term core book: ROE consistency across years, clean multi-year revenue/profit CAGR, flat-or-falling D/E, OCF/PAT, positive sector RS, genuine weekly Stage 2 — deliberately skips the momentum risk vetoes (parabolic/RSI/beta exclusions would wrongly exclude real compounders). See below for the exact, undisclosed-tolerance details of each check. Outputs a ranked list with a 3-level tranche plan (initial / add-on-pullback / add-on-breakout) and no fixed price target. Labelled "screen, not backtested advice." |
+| `narrative-backtest` | Point-in-time replay backtest of the Stage + Wave narrative engine: 3 pre-registered primary hypotheses (stage separation, action-within-Stage-2, risk-vs-drawdown), each reported with a Newey-West t-stat, block-bootstrap CI, survivorship-sensitivity bound, and a regime-conditional breakdown, plus an exploratory cross-sectional IC panel (sign-consistent, FDR-disciplined). (`narrative/backtest.py::parameter_sensitivity_sweep` — a plateau/spike verdict over a config-parameter grid — is implemented and unit-tested but not called by this command or wired into its report yet; it's not part of the output today.) `--report` is read-only. **There is no `--fit` flag — omitting `--report` IS the write path**: a bare `screener narrative-backtest` fits against the embargoed holdout and, if the gate passes, WRITES `narrative_backtest.json`, changing future narrative scores, with no confirmation prompt. The dashboard's equivalent trigger requires typing a confirmation phrase first; the bare CLI invocation does not — always pass `--report` unless you specifically intend to refit. |
 | `ui` | Web dashboard with background monitoring + desktop notifications. |
 
 ## Dashboard (`screener ui`)
@@ -145,11 +145,18 @@ Core-book positions are tranche-based: `add_position` appends a new tranche to a
 
 ## `screener compounders` — quality-durability screen
 
-A standalone screen for the core book, not a scored/ranked scan strategy: ROE ≥15% in at least 3 of the last 4 years with low variance, a clean multi-year EPS/revenue CAGR (no collapse year), flat-or-falling D/E, OCF/PAT >0.7 (cash-quality-of-earnings), positive sector relative strength, and a genuine **weekly** Stage 2/2A/2B classification (using the opt-in `data.long_lookback_days` deep fetch — not the same daily-chart-in-costume read that a short lookback silently falls back to). Deliberately skips the momentum strategies' risk vetoes (parabolic/RSI/beta exclusions would incorrectly disqualify real compounders by construction). Output is a ranked list with a 3-level tranche plan — initial entry, add-on-pullback (to the rising 150-MA), add-on-breakout (52-week high) — and no fixed price target, honestly labelled "screen, not backtested advice."
+A standalone screen for the core book, not a scored/ranked scan strategy. The exact checks, precisely (not the marketing-rounded version):
+
+- ROE ≥15% in at least 3 of the last (up to 4) years, with low year-to-year variance.
+- Revenue CAGR positive, and a **net-income** CAGR positive with **no loss-making year** in the window — this is a profit-growth proxy, not a true EPS CAGR (share count outstanding isn't tracked by this provider), and "no collapse year" means never *loss-making*, not never a steep decline: a single year where profit drops 90% still passes as long as it stayed positive.
+- D/E "flat-or-falling": the most recent reading must be no more than **5% above** the oldest reading in the window — an undisclosed tolerance, and the comparison is newest-vs-oldest only, not monotonic across every year in between.
+- OCF/PAT >0.7 (cash-quality-of-earnings), positive sector relative strength, and a genuine **weekly** Stage 2/2A/2B classification (using the opt-in `data.long_lookback_days` deep fetch — not the same daily-chart-in-costume read that a short lookback silently falls back to).
+
+Deliberately skips the momentum strategies' risk vetoes (parabolic/RSI/beta exclusions would incorrectly disqualify real compounders by construction). Output is a ranked list, sorted by a durability score derived from the checks above (the CLI's own output stays alphabetical; only the dashboard panel is ranked), with a 3-level tranche plan — initial entry, add-on-pullback (to the rising 150-MA), add-on-breakout (52-week high) — and no fixed price target, honestly labelled "screen, not backtested advice."
 
 ## Sector intelligence
 
-Replaces the old single 63-day equal-weight sector number with real NSE sectoral-index return series (`sector_indices` capability) across three windows (21/63/126 sessions), percentile-ranked against each other, with rank *change* across windows classified into the standard rotation quadrant — leading / weakening / lagging / improving — plus per-sector breadth (% above 200-EMA, % near a 52-week high), keyed at FinanceDatabase's finer `industry_group` level rather than the flat NSE `industry` string (which puts roughly 101 of 500 Nifty symbols into one "Financial Services" bucket). Feeds the momentum relative-strength blend directly and renders as a rank/change/quadrant table on the dashboard.
+Replaces the old single 63-day equal-weight sector number with real NSE sectoral-index return series (`sector_indices` capability) across three windows (21/63/126 sessions), percentile-ranked against each other, with rank *change* across windows classified into the standard rotation quadrant — leading / weakening / lagging / improving. Feeds the momentum relative-strength blend directly and renders as a rank/change/quadrant table on the dashboard, keyed by the flat NSE `industry` string. Separately, `sector_intelligence.py::sector_breadth` computes per-sector breadth (% above 200-EMA, % near a 52-week high) keyed at FinanceDatabase's finer `industry_group` level (which splits the ~101-of-500 Nifty symbols the flat `industry` string lumps into one "Financial Services" bucket) — implemented and unit-tested, but **not wired into the dashboard or any strategy yet** (deliberately not merged into the rank/quadrant table above: the two taxonomies don't line up by name, so a merge would silently mismatch more often than it matched).
 
 ## Strategy validation policy
 
@@ -190,13 +197,17 @@ Everything is config-driven; no code edits for tuning. Key sections: `providers`
 | Path | What | Safe to delete? |
 |---|---|---|
 | `.cache/` | Downloaded price/fundamental data | Yes — re-downloads |
-| `.state/ui_state.json` | Dashboard state, alerts | Yes — loses alert history |
+| `.state/ui_state.json` | Dashboard state, alerts, **and the `closed_positions` realized-P&L ledger** | **No** — deleting it loses your realized-P&L history, not just alerts |
 | `.state/pick_history.json` | Permanent pick ledger + outcomes | **No** — this is your track record |
 | `.state/import_learning.json` | Learned ticker/column mappings | Resettable via `reco mappings --reset` |
+| `.state/scan_registry.json` | Every completed scan (regime, candidates, rejections) | Yes, but it's user data — truncate/archive deliberately rather than deleting as a side effect |
 | `recommendations.json` | Imported/added recommendations + timelines | **No** — advisory history |
 | `calibration.json` | Historical evidence statistics | Yes — re-run `calibrate` |
+| `narrative_backtest.json` | Last narrative-backtest fit/gate result (see the `narrative-backtest` command above) | Yes — re-run to regenerate |
+| `strategy_validation_<name>.json` | `validate-strategy`'s holdout-gate evidence artifact for one strategy | Yes — re-run `validate-strategy` |
+| `tqs_features.yaml` | Declarative TQS feature/block registry (`screener/tqs/registry.py`) | **No** — checked-in config, not generated state |
 | `positions.yaml` | Your open positions — trading + core book, tranches, qty (copy `positions.example.yaml`) | Yours to manage |
-| `watchlist.yaml` | Symbols you're waiting on with a trigger price/type | Yes — re-add as needed |
+| `watchlist.yaml` | Symbols you're waiting on with a trigger price/type (copy `watchlist.example.yaml`) | Yes — re-add as needed |
 | `earnings.csv` | Auto-populated from NSE + any manual rows you add | Rebuilds on next scan (manual rows preserved) |
 | `shareholding.csv` | Manual quarterly promoter holding/pledge % (you supply) | Enables the pledge veto |
 | `data/universe_history/` | Optional dated constituent lists (you supply) | Enables point-in-time backtests |

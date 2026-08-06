@@ -42,7 +42,7 @@ def load_shareholding(path: str | Path = DEFAULT_FILE) -> dict[str, dict]:
     if not p.exists():
         return {}
     out: dict[str, dict] = {}
-    with open(p, newline="") as fh:
+    with open(p, newline="", encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             sym = str(row.get("symbol", "")).strip().upper()
             if not sym:

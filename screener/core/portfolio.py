@@ -42,8 +42,17 @@ def xirr(cashflows: list[tuple], guess: float = 0.1) -> float | None:
     `cashflows`: list of (date-like, amount) — negative for money out
     (tranche buys), positive for money in (dividends, current market
     value on the valuation date). Returns None if it can't be solved: a
-    single-sided cashflow list (all same sign) has no root, and fewer
-    than 2 flows isn't a rate at all.
+    single-sided cashflow list (all same sign) has no root, fewer than 2
+    flows isn't a rate at all, and same-day cashflows (no time span to
+    annualize over) give npv a zero derivative everywhere by construction.
+
+    Convergence is judged by the actual NPV magnitude (a relative
+    tolerance scaled to the cashflow size), not by how close successive
+    rate guesses get to each other — the domain-safety clamp below has its
+    own fixed point near -0.999 that a step-size check can converge to
+    even when nowhere near a real root (plan 11 review remediation step
+    12: this previously let a same-day/near-total-loss position return
+    its own initial guess, e.g. reporting +10% XIRR on a same-day ₹0 P&L).
     """
     if len(cashflows) < 2:
         return None
@@ -53,6 +62,11 @@ def xirr(cashflows: list[tuple], guess: float = 0.1) -> float | None:
     amounts = [a for _, a in dated]
     if all(a >= 0 for a in amounts) or all(a <= 0 for a in amounts):
         return None
+    if max(days) == 0:
+        return None
+
+    scale = sum(abs(a) for a in amounts)
+    tol = max(1e-6 * scale, 1e-9)
 
     def npv(rate: float) -> float:
         return sum(a / (1 + rate) ** (d / 365.0) for d, a in zip(days, amounts))
@@ -66,16 +80,16 @@ def xirr(cashflows: list[tuple], guess: float = 0.1) -> float | None:
     rate = guess
     for _ in range(100):
         f = npv(rate)
+        if abs(f) < tol:
+            return round(rate, 6)
         fp = dnpv(rate)
         if fp == 0:
-            break
+            return None
         new_rate = rate - f / fp
         if new_rate <= -0.999:  # keep (1+rate) > 0, the domain of npv()
             new_rate = (rate - 0.999) / 2
-        if abs(new_rate - rate) < 1e-7:
-            return round(new_rate, 6)
         rate = new_rate
-    return round(rate, 6) if abs(npv(rate)) < 1.0 else None
+    return round(rate, 6) if abs(npv(rate)) < tol else None
 
 
 def tax_treatment(tranche_date, as_of, qty: float, cost_price: float,
@@ -112,7 +126,8 @@ def position_summary(pos: dict, current_price: float,
         {"qty": pos.get("qty"), "price": pos["entry_price"], "date": pos["entry_date"]}
     ])
     avg_price, total_qty = weighted_avg_cost(tranches)
-    qty = total_qty if total_qty is not None else 0.0
+    qty_known = total_qty is not None
+    qty = total_qty if qty_known else 0.0
 
     pt = cfg.portfolio_tax if cfg.get("portfolio_tax") else None
     ltcg_pct = float(pt.ltcg_pct) if pt else 12.5
@@ -137,9 +152,14 @@ def position_summary(pos: dict, current_price: float,
                 div_income += amt
                 div_events.append({"date": d["date"], "amount": amt})
 
-    cost_basis = round(avg_price * qty, 2) if qty else round(avg_price, 2)
-    market_value = round(current_price * qty, 2) if qty else round(current_price, 2)
-    unrealized = round(market_value - cost_basis, 2)
+    # Never fabricate: with qty unknown, avg_price/current_price are
+    # PER-SHARE prices, not portfolio money -- summing them into totals
+    # previously reported a fake cost basis/market value (plan 11 review
+    # remediation step 11). Money fields are None here and excluded from
+    # portfolio_summary's aggregates and allocation_pct.
+    cost_basis = round(avg_price * qty, 2) if qty_known else None
+    market_value = round(current_price * qty, 2) if qty_known else None
+    unrealized = round(market_value - cost_basis, 2) if qty_known else None
     unrealized_pct = round((current_price / avg_price - 1) * 100, 2) if avg_price else 0.0
 
     cashflows = [(t["date"], -float(t["qty"]) * float(t["price"]))
@@ -158,6 +178,8 @@ def position_summary(pos: dict, current_price: float,
         "market_value": market_value,
         "unrealized_pnl": unrealized,
         "unrealized_pnl_pct": unrealized_pct,
+        "qty_unknown": not qty_known,
+        "reason": None if qty_known else "qty_unknown",
         "xirr_pct": round(xirr_pct * 100, 2) if xirr_pct is not None else None,
         "dividend_income": round(div_income, 2),
         "tax_lots": lots,
@@ -178,18 +200,23 @@ def portfolio_summary(positions: list[dict], prices: dict[str, float],
             continue
         rows.append(position_summary(pos, price, dividends.get(sym), cfg, as_of))
 
-    total_mv = sum(r["market_value"] for r in rows)
+    # qty-unknown rows have no real money value to aggregate -- excluded
+    # from totals and allocation_pct rather than fabricated (step 11).
+    known_rows = [r for r in rows if not r["qty_unknown"]]
+    total_mv = sum(r["market_value"] for r in known_rows)
     for r in rows:
         r["allocation_pct"] = (
-            round(r["market_value"] / total_mv * 100, 2) if total_mv else 0.0
+            round(r["market_value"] / total_mv * 100, 2)
+            if total_mv and not r["qty_unknown"]
+            else None
         )
 
     return {
         "positions": rows,
         "totals": {
-            "cost_basis": round(sum(r["cost_basis"] for r in rows), 2),
+            "cost_basis": round(sum(r["cost_basis"] for r in known_rows), 2),
             "market_value": round(total_mv, 2),
-            "unrealized_pnl": round(sum(r["unrealized_pnl"] for r in rows), 2),
+            "unrealized_pnl": round(sum(r["unrealized_pnl"] for r in known_rows), 2),
             "dividend_income": round(sum(r["dividend_income"] for r in rows), 2),
         },
     }

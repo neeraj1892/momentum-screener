@@ -54,8 +54,20 @@ def evaluate_watch(entry: dict, provider: MarketDataProvider, cfg: Config) -> di
         invalidate_by
     )
 
+    # Precedence: expired -> invalidated -> crossed -> approaching (plan 11
+    # review remediation step 24b). The old order checked `crossed` first,
+    # so an EXPIRED entry that also happened to cross its trigger (or an
+    # INVALIDATED one that crossed after the stop broke) still fired
+    # TRIGGERED, including the desktop notification -- a stale watch
+    # silently outliving its own cancel-by date or invalidation stop.
     status, reasons = "WATCHING", []
-    if crossed:
+    if expired:
+        status = "EXPIRED"
+        reasons.append(f"not triggered by {invalidate_by}")
+    elif invalidated:
+        status = "INVALIDATED"
+        reasons.append(f"stop {stop:.2f} breached before triggering (close {close:.2f})")
+    elif crossed:
         vol_ok, rv = True, None
         if volume_multiple:
             from .indicators.engine import relative_volume
@@ -72,12 +84,6 @@ def evaluate_watch(entry: dict, provider: MarketDataProvider, cfg: Config) -> di
                 f"{verb} trigger {trigger:.2f} but volume not confirming "
                 f"({rv:.2f}x avg, need {volume_multiple:.1f}x)"
             )
-    elif invalidated:
-        status = "INVALIDATED"
-        reasons.append(f"stop {stop:.2f} breached before triggering (close {close:.2f})")
-    elif expired:
-        status = "EXPIRED"
-        reasons.append(f"not triggered by {invalidate_by}")
     elif abs(dist_pct) <= approaching_pct:
         status = "APPROACHING"
         reasons.append(f"within {approaching_pct:.1f}% of trigger {trigger:.2f} (close {close:.2f})")

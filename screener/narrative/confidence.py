@@ -12,6 +12,8 @@ computed directly here instead.
 
 from __future__ import annotations
 
+from ..core.utils import honest_scale as _rescale
+
 
 def structural_confidence(
     confluence_score: float, leg_count: int, min_legs: int = 3
@@ -19,5 +21,8 @@ def structural_confidence(
     """0-1."""
     leg_sufficiency = min(leg_count / min_legs, 1.0) if min_legs else 1.0
     raw = (confluence_score / 100.0) * 0.7 + leg_sufficiency * 0.3
-    # cosmetic cap — wave confidence never reads a false-certain 100%
-    return round(min(raw, 0.95), 3)
+    # Rescaled onto [0.05,0.95] rather than capped at 0.95: the old
+    # `min(raw, 0.95)` pinned every symbol with an aligned confluence and
+    # enough legs to exactly 0.95, which then pinned wave confidence,
+    # structural_quality and narrative_score to the same constant.
+    return round(_rescale(raw, 0.05, 0.95), 3)

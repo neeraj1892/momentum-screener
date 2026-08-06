@@ -15,6 +15,27 @@ from screener.config import load_config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _isolate_scan_registry(tmp_path, monkeypatch):
+    """`run_scan` unconditionally persists to `JsonScanRegistry()`'s default
+    path -- without this, every test invocation of run_scan (directly or via
+    the web app) appends to the real, project-root `.state/scan_registry.json`
+    (measured at 24 MB). Scoped to JsonScanRegistry specifically, not the
+    general `paths.STATE_DIR` constant, so it doesn't disturb
+    test_state_paths_anchor_to_project_root's coverage of the (deliberately
+    unchanged) root-anchoring resolver."""
+    import screener.registry as registry_module
+
+    original_init = registry_module.JsonScanRegistry.__init__
+
+    def _patched_init(self, path=None):
+        if path is None:
+            path = tmp_path / ".state" / "scan_registry.json"
+        original_init(self, path=path)
+
+    monkeypatch.setattr(registry_module.JsonScanRegistry, "__init__", _patched_init)
+
+
+@pytest.fixture(autouse=True)
 def _block_live_nselib_calls(monkeypatch):
     """Tests must never make real NSE network calls. NSEProvider wraps
     every nselib call in try/except and returns None on failure (it must

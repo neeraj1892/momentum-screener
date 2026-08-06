@@ -1,9 +1,11 @@
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from screener.config import load_config
+from screener.recoanalyzer.decision import CALL_ORDER
 from screener.recoanalyzer.engine import RecommendationAnalyzer, build_analytics
 from screener.recoanalyzer.models import (
     Recommendation,
@@ -14,7 +16,11 @@ from screener.recoanalyzer.models import (
 from screener.recoanalyzer.repository import ImportDisabled, RecommendationRepository
 from tests.test_platform import StubProvider
 from tests.test_earnings_flag import QuarterlyStubProvider
-from tests.conftest import make_bear_benchmark, make_bull_benchmark
+from tests.conftest import (
+    make_bear_benchmark,
+    make_bull_benchmark,
+    make_healthy_uptrend,
+)
 
 
 @pytest.fixture
@@ -24,6 +30,18 @@ def rcfg(tmp_path):
             "universe": {"refresh_constituents": False},
             "reco_analyzer": {"store_file": str(tmp_path / "recos.json")},
             "calibration": {"file": str(tmp_path / "nocal.json")},
+            # analyze() reads positions.yaml to route held symbols through
+            # monitor.py's exit rulebook (specs/...-revamp.md). Without this
+            # override it falls through to config.yaml's repo-root default and
+            # every result depends on the developer's real holdings — the same
+            # isolation bug test_web.py guards against for watchlist.file.
+            "ui": {"positions_file": str(tmp_path / "positions.yaml")},
+            # Every analyzer here is built with a provider_override stub. Leaving
+            # yfinance/nse enabled would union their capabilities (annual_financials,
+            # etc.) into the stack and fetch LIVE data, so conviction_basis and the
+            # like depend on the network. Disable them so the stub's declared
+            # capabilities are the only ones active.
+            "providers": {"yfinance": {"enabled": False}, "nse": {"enabled": False}},
         }
     )
 
@@ -175,7 +193,9 @@ class _DetailedStubProvider(StubProvider):
     """Same prices/fundamentals as StubProvider, plus the three quarterly/
     annual statements plan 11 step 30 wires up — full fundamental_coverage_pct."""
 
-    capabilities = frozenset({"eod_prices", "fundamentals_basic", "fundamentals_detailed"})
+    capabilities = frozenset(
+        {"eod_prices", "fundamentals_basic", "fundamentals_detailed"}
+    )
 
     def get_quarterly_financials(self, s):
         return {
@@ -253,7 +273,9 @@ def test_earnings_trend_score_winsorizes_and_weights_profit_over_revenue():
     # not swing the score far beyond what a merely-strong quarter would —
     # winsorizing caps its influence.
     extreme = _earnings_trend_score({"revenue_yoy_pct": 12.0, "profit_yoy_pct": 500.0})
-    capped_equivalent = _earnings_trend_score({"revenue_yoy_pct": 12.0, "profit_yoy_pct": 50.0})
+    capped_equivalent = _earnings_trend_score(
+        {"revenue_yoy_pct": 12.0, "profit_yoy_pct": 50.0}
+    )
     assert extreme == capped_equivalent
 
 
@@ -310,7 +332,9 @@ class _ResultsMissStubProvider(StubProvider):
     acceptance fixture: a results miss that previously could not move
     health status at all must now move it to Deteriorated."""
 
-    capabilities = frozenset({"eod_prices", "fundamentals_basic", "fundamentals_detailed"})
+    capabilities = frozenset(
+        {"eod_prices", "fundamentals_basic", "fundamentals_detailed"}
+    )
 
     def __init__(self, bench=None):
         super().__init__(bench)
@@ -438,10 +462,15 @@ def test_reco_analyzer_volume_score_now_consumes_delivery_data(rcfg, repo):
     weak = RecommendationAnalyzer(
         rcfg, provider_override=_DeliveryStub(pct=10.0, trend="falling")
     ).analyze(repo)["results"][0]
-    assert strong["scores"]["components"]["volume"] > weak["scores"]["components"]["volume"]
+    assert (
+        strong["scores"]["components"]["volume"]
+        > weak["scores"]["components"]["volume"]
+    )
 
 
-def test_promoter_pledge_p1_veto_fires_when_shareholding_csv_present(rcfg, repo, monkeypatch):
+def test_promoter_pledge_p1_veto_fires_when_shareholding_csv_present(
+    rcfg, repo, monkeypatch
+):
     """Plan 11 step 34, decision 5: the P1 pledge veto is dormant until
     shareholding.csv is provided — when it IS, a heavily-pledged promoter
     stake must veto the call (participates in the same Avoid-verdict path
@@ -452,7 +481,11 @@ def test_promoter_pledge_p1_veto_fires_when_shareholding_csv_present(rcfg, repo,
         engine_mod,
         "load_shareholding",
         lambda *a, **kw: {
-            "RELIANCE": {"promoter_pct": 45.0, "pledged_pct": 40.0, "as_of": "2026-06-30"}
+            "RELIANCE": {
+                "promoter_pct": 45.0,
+                "pledged_pct": 40.0,
+                "as_of": "2026-06-30",
+            }
         },
     )
     entry = round(float(StubProvider().data["RELIANCE"].close.iloc[-1]), 2)
@@ -483,12 +516,48 @@ def test_sector_scored_once_and_unavailable_below_min_peer_count(rcfg, repo):
     (circular). A solo RELIANCE import (alone in Oil Gas & Consumable
     Fuels among these 4 stub symbols) must report sector unavailable
     (neutral 50), and every declared weight must be applied exactly once."""
-    repo.add(_rec(entry=round(float(StubProvider().data["RELIANCE"].close.iloc[-1]), 2)))
+    repo.add(
+        _rec(entry=round(float(StubProvider().data["RELIANCE"].close.iloc[-1]), 2))
+    )
     report = _analyze(rcfg, repo)
     r = report["results"][0]
     assert r["scores"]["components"]["sector"] == 50.0
     assert "unavailable" in r["component_reasons"]["sector"][0]
     assert sum(r["scores"]["weights"].values()) == pytest.approx(1.0)
+
+
+def test_sector_index_sourced_score_survives_below_min_peer_count(rcfg, repo):
+    """Plan 11 review remediation step 20: an index-sourced sector RS
+    value (a genuine NSE sector index, not constituent averaging) was
+    never self-referential, so the peer-count circularity gate must not
+    discard it -- a solo import in a mapped industry ("information
+    technology" -> ^CNXIT) should keep the real sector score with an
+    accurate provenance reason, not fall back to "unavailable ... only 1
+    recommended peer(s)"."""
+    from tests.conftest import make_ohlcv
+
+    class IndexAwareStubProvider(StubProvider):
+        capabilities = frozenset({"eod_prices", "fundamentals_basic", "sector_indices"})
+
+        def get_index_ohlcv(self, ticker, lookback_days):
+            return make_ohlcv(
+                days=lookback_days, daily_drift=0.003, daily_vol=0.008, seed=2
+            )
+
+    stub = IndexAwareStubProvider()
+    analyzer = RecommendationAnalyzer(rcfg, provider_override=stub)
+    repo.add(
+        _rec(
+            symbol="TCS",
+            stock="TCS",
+            entry=round(float(stub.data["TCS"].close.iloc[-1]), 2),
+        )
+    )  # solo import, IT sector
+
+    report = analyzer.analyze(repo)
+    r = report["results"][0]
+    assert r["scores"]["components"]["sector"] != 50.0
+    assert "from the NSE sector index" in r["component_reasons"]["sector"][0]
 
 
 def test_target_hit_and_stop_hit(rcfg, repo):
@@ -649,3 +718,218 @@ def test_strong_buy_ignores_reward_risk_gate(rcfg, repo):
     assert r["verdict"] == "Strong Buy"
     assert r["entry_validation"]["buy_today"] is True
     assert 0 <= r["scores"]["confidence"] <= 100
+
+
+# ------------------------------------------- decision layer (specs/...-revamp) ---
+
+
+def test_decision_axes_and_call_present_on_every_result(rcfg, repo):
+    """The conviction/timing split is additive: `overall`/`health`/`verdict`
+    keep their exact prior meaning and the new axes sit alongside them."""
+    hist = StubProvider().data["RELIANCE"]
+    repo.add(_rec(entry=round(float(hist["close"].iloc[-10]), 2)))
+    r = _analyze(rcfg, repo)["results"][0]
+    assert {
+        "conviction",
+        "conviction_basis",
+        "conviction_reasons",
+        "timing",
+        "timing_reasons",
+        "horizon_class",
+        "effective_horizon_days",
+        "decision_score",
+        "call",
+        "call_reason",
+        "call_calibrated",
+        "wait_for_price",
+        "size",
+        "position",
+        "changed",
+    } <= set(r)
+    assert 0 <= r["conviction"] <= 100 and 0 <= r["timing"] <= 100
+    assert r["call"] in CALL_ORDER
+    # StubProvider declares no `annual_financials` capability, so there is no
+    # multi-year record to judge and the payload must say so rather than
+    # quietly grading it as though there were.
+    assert r["conviction_basis"] == "single-period"
+    # never presented as measured edge — the weights were never backtested
+    assert r["call_calibrated"] is False
+
+
+def test_positions_file_isolated_under_tmp_path(rcfg, repo):
+    """Regression: the rcfg fixture must override ui.positions_file, or
+    analyze() reads the repo-root positions.yaml and every call depends on
+    whatever the developer actually holds."""
+    assert not Path(rcfg.ui.positions_file).exists()
+    assert str(rcfg.ui.positions_file) != "positions.yaml"
+
+
+def test_no_positions_file_leaves_every_call_buy_side(rcfg, repo):
+    """Step 4: an absent positions.yaml is a no-op — nothing is known to be
+    held, so no result may claim a position or a HOLD/SELL from the position
+    rulebook."""
+    hist = StubProvider().data
+    for svc, sym in (("A", "RELIANCE"), ("B", "WIPRO")):
+        repo.add(
+            _rec(
+                service=svc,
+                symbol=sym,
+                stock=sym,
+                entry=round(float(hist[sym]["close"].iloc[-10]), 2),
+            )
+        )
+    report = _analyze(rcfg, repo)
+    ok = [r for r in report["results"] if r["status"] == "ok"]
+    assert len(ok) == 2
+    for r in ok:
+        assert r["position"] is None
+        assert r["call"] not in ("SELL", "BOOK PARTIAL")
+
+
+def test_a_held_symbol_is_never_told_to_buy(rcfg, repo, tmp_path):
+    """The core retail fix. RELIANCE is priced in its own buy zone with a
+    strong score — the buy-side matrix would say BUY NOW — but it is already
+    held, so the call must come from monitor.py's rulebook instead. WIPRO,
+    not held, still gets a buy-side call from the same run."""
+    stub = StubProvider()
+    current = float(stub.data["RELIANCE"]["close"].iloc[-1])
+    Path(rcfg.ui.positions_file).write_text(
+        "positions:\n"
+        f"  - symbol: RELIANCE\n    entry_price: {current * 0.9:.2f}\n"
+        "    entry_date: 2026-07-15\n"
+    )
+    last = str(stub.data["RELIANCE"].index[-1].date())
+    repo.add(
+        _rec(service="Held", symbol="RELIANCE", date=last, entry=round(current, 2))
+    )
+    wipro = float(stub.data["WIPRO"]["close"].iloc[-1])
+    repo.add(
+        _rec(
+            service="Free",
+            symbol="WIPRO",
+            stock="WIPRO",
+            date=last,
+            entry=round(wipro, 2),
+        )
+    )
+    by_symbol = {
+        r["symbol"]: r for r in _analyze(rcfg, repo)["results"] if r["status"] == "ok"
+    }
+
+    held = by_symbol["RELIANCE"]
+    assert held["entry_validation"]["in_buy_zone"] is True  # would qualify to buy
+    assert held["call"] in ("HOLD", "SELL", "BOOK PARTIAL")
+    assert held["call"] not in ("BUY NOW", "BUY IN PARTS")
+    assert held["position"]["held"] is True
+    assert held["position"]["unrealized_pct"] > 0
+    assert held["size"] is None  # nothing to size — it's already owned
+    assert "already hold this" in held["call_reason"]
+
+    assert by_symbol["WIPRO"]["position"] is None
+
+
+def test_changed_feed_reports_the_transition_between_two_analyses(rcfg, repo):
+    """Step 7: the second analysis diffs against the first run's stored
+    snapshot. The two runs use different price shapes AND different last-bar
+    dates, because record_snapshot replaces same-as_of entries and the diff
+    deliberately never compares a snapshot against itself."""
+
+    base = make_healthy_uptrend(seed=7)
+
+    class _AsOf(StubProvider):
+        """One stock, one price history, seen at two points in time: 20
+        sessions before the end, then at the end. Same fundamentals both
+        times, so the only thing that can move the call is price — which is
+        what makes the `driver` assertion below meaningful."""
+
+        def __init__(self, cut):
+            super().__init__()
+            self.data["RELIANCE"] = base.iloc[:-cut] if cut else base
+
+    earlier = _AsOf(cut=20)
+    first_as_of = str(earlier.data["RELIANCE"].index[-1].date())
+    # entry at the FINAL close: out of the buy zone 20 sessions earlier, back
+    # inside it by the end — the ordinary "price came back to me" case.
+    repo.add(_rec(date=first_as_of, entry=round(float(base["close"].iloc[-1]), 2)))
+
+    first = RecommendationAnalyzer(rcfg, provider_override=earlier).analyze(repo)
+    assert first["results"][0]["changed"] is None  # nothing to diff against yet
+    first_call = first["results"][0]["call"]
+    assert first["results"][0]["entry_validation"]["in_buy_zone"] is False
+
+    second = RecommendationAnalyzer(rcfg, provider_override=_AsOf(cut=0)).analyze(repo)
+    r = second["results"][0]
+    assert r["entry_validation"]["in_buy_zone"] is True
+    assert r["call"] != first_call, "test needs the two runs to disagree"
+    assert r["changed"]["from"] == first_call
+    assert r["changed"]["to"] == r["call"]
+    assert r["changed"]["since"] == first_as_of
+    # the business didn't move, only the price — the driver must say so rather
+    # than implying the thesis changed
+    assert "price/timing" in r["changed"]["driver"]
+
+    # both snapshots are retained, and each carries the new keys the diff needs
+    hist = repo.all()[0].history
+    assert len(hist) == 2
+    assert all({"call", "conviction"} <= set(h) for h in hist)
+
+
+def test_untradeable_liquidity_forces_skip_regardless_of_score(tmp_path):
+    """A name you cannot get in and out of isn't a cheaper opportunity — it is
+    not ownable, and no score may override that. Same veto shape as the pledge
+    check, driven by reco_analyzer.decision.min_adtv_crore."""
+    cfg = load_config(
+        overrides={
+            "universe": {"refresh_constituents": False},
+            "reco_analyzer": {
+                "store_file": str(tmp_path / "recos.json"),
+                # far above the stub's ~50 crore/day, so the floor has to bite
+                "decision": {"min_adtv_crore": 10000.0},
+            },
+            "calibration": {"file": str(tmp_path / "nocal.json")},
+            "ui": {"positions_file": str(tmp_path / "positions.yaml")},
+        }
+    )
+    repo = RecommendationRepository(cfg)
+    stub = StubProvider()
+    last = str(stub.data["WIPRO"].index[-1].date())
+    repo.add(
+        _rec(
+            symbol="WIPRO",
+            stock="WIPRO",
+            date=last,
+            entry=round(float(stub.data["WIPRO"]["close"].iloc[-1]), 2),
+        )
+    )
+    r = RecommendationAnalyzer(cfg, provider_override=stub).analyze(repo)["results"][0]
+    assert r["call"] == "SKIP"
+    assert r["conviction"] == 0.0
+    assert "crore a day" in r["call_reason"]
+    # the underlying score is untouched and still high — the veto is what wins
+    assert r["scores"]["overall"] > 60
+    assert r["size"] is None
+
+
+def test_decision_module_stays_pure_and_free_of_engine_imports():
+    """The decision layer must remain a pure function of its arguments plus
+    config: no file/network I/O, no provider access, and no import from
+    engine.py (which would be a cycle and would make the matrix untestable
+    without a market-data stub)."""
+    src = (
+        Path(__file__).resolve().parent.parent
+        / "screener"
+        / "recoanalyzer"
+        / "decision.py"
+    ).read_text(encoding="utf-8")
+    for forbidden in (
+        "from .engine",
+        "import engine",
+        "open(",
+        "requests",
+        "yfinance",
+        "get_ohlcv",
+        "get_fundamentals",
+        "datetime.now",
+        "Path(",
+    ):
+        assert forbidden not in src, f"decision.py must not contain {forbidden!r}"

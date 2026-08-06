@@ -20,6 +20,22 @@ def test_load_shareholding_parses_csv(tmp_path):
     assert out["SOMECO"]["pledged_pct"] == 35.0
 
 
+def test_load_shareholding_tolerates_excel_bom(tmp_path):
+    """Plan 11 review remediation step 24c: an Excel-written CSV commonly
+    carries a UTF-8 BOM, which without an explicit encoding lands on the
+    first header ('symbol' -> '﻿symbol'), so `row.get("symbol")`
+    always returns "" and the pledge veto silently never fires for
+    anyone."""
+    path = tmp_path / "shareholding.csv"
+    path.write_bytes(
+        "symbol,promoter_pct,pledged_pct,as_of\nRELIANCE,50.3,35.0,2026-06-30\n"
+        .encode("utf-8-sig")
+    )
+    out = load_shareholding(path)
+    assert "RELIANCE" in out
+    assert out["RELIANCE"]["pledged_pct"] == 35.0
+
+
 def test_load_shareholding_tolerates_missing_fields(tmp_path):
     path = tmp_path / "shareholding.csv"
     path.write_text("symbol,promoter_pct,pledged_pct,as_of\nRELIANCE,,,2026-06-30\n")

@@ -100,6 +100,28 @@ def build_why_this_stock(evidence: dict) -> list:
     return list(evidence.get("weighted_evidence", []))[:3]
 
 
+_RISK_PHRASES = {
+    "market": "the market backdrop itself ({v:.0f}/100 risk)",
+    "volatility": "day-to-day volatility ({v:.0f}/100 risk)",
+    "liquidity": "thin traded volume ({v:.0f}/100 risk)",
+    "gap": "how far price has stretched above its 150-day average ({v:.0f}/100 risk)",
+    "event": "an earnings date inside the risk window ({v:.0f}/100 risk)",
+    "structural": "the stage/distribution structure ({v:.0f}/100 risk)",
+}
+
+
+def _biggest_risk(risk: dict) -> str:
+    """The dominant risk component as a readable phrase carrying its value —
+    the bare component name ('gap') read as jargon and, being one of six
+    tokens, was identical across most picks."""
+    name = (risk or {}).get("dominant_risk")
+    if not name:
+        return "not enough risk inputs to name one"
+    value = ((risk or {}).get("components") or {}).get(name)
+    template = _RISK_PHRASES.get(name, name + " ({v:.0f}/100 risk)")
+    return template.format(v=value) if value is not None else name
+
+
 def build_thesis_summary(
     rating: dict,
     action: dict,
@@ -122,7 +144,7 @@ def build_thesis_summary(
         "health": (health or {}).get("stage_health"),
         "wave_context": (wave.get("primary") or {}).get("label"),
         "primary_thesis": rating.get("why"),
-        "biggest_risk": risk.get("dominant_risk"),
+        "biggest_risk": _biggest_risk(risk),
         "ideal_entry": entry,
         "invalidation_level": rating.get("invalidation"),
         "overall_confidence": narrative_score,

@@ -40,6 +40,15 @@ from ..shareholding import (
     load_shareholding,
     pledge_veto,
 )
+from .decision import (
+    build_changed,
+    conviction_score,
+    horizon_class,
+    map_position_verdict,
+    resolve_call,
+    size_for_call,
+    timing_score,
+)
 from .models import TYPE_STYLE, Recommendation
 from .repository import RecommendationRepository
 
@@ -160,6 +169,22 @@ class RecommendationAnalyzer:
         # earnings.csv. A single cheap file read for the whole batch.
         shareholding = load_shareholding()
 
+        # Position awareness (specs/recommendation-analyzer-revamp.md): a
+        # symbol the user ALREADY OWNS must never be handed a buy call — its
+        # call comes from monitor.py's exit rulebook instead. One cheap file
+        # read for the whole batch, same pattern as load_shareholding above.
+        # A missing/unreadable positions.yaml is a no-op: nothing is known to
+        # be held, so every call stays buy-side exactly as before this feature.
+        positions: dict[str, dict] = {}
+        try:
+            from ..monitor import load_positions
+
+            positions = {
+                p["symbol"]: p for p in load_positions(str(cfg.ui.positions_file))
+            }
+        except Exception:
+            pass  # degrade gracefully — no holdings known, so no HOLD/SELL calls
+
         results = []
         for rec in recos:
             if rec.symbol not in histories:
@@ -186,6 +211,7 @@ class RecommendationAnalyzer:
                 long_histories.get(rec.symbol),
                 industry_pe_peers,
                 shareholding.get(rec.symbol),
+                positions.get(rec.symbol),
             )
             results.append(res)
 
@@ -269,6 +295,7 @@ class RecommendationAnalyzer:
         long_df: pd.DataFrame | None = None,
         industry_pe_peers: dict[str, list[float]] | None = None,
         shareholding_row: dict | None = None,
+        position_row: dict | None = None,
     ) -> dict:
         cfg = self.cfg
         ra = cfg.reco_analyzer
@@ -360,12 +387,23 @@ class RecommendationAnalyzer:
         f_score = fq["score"] if fq else 50.0
         sector_rs = feats.get("sector_strength")
         sector_peers = sector_peer_counts.get(industry, 0)
-        sector_available = sector_rs is not None and sector_peers >= min_sector_peers
+        # The peer-count circularity gate exists because a constituent-
+        # averaged sector RS derived FROM this import's own recommended
+        # peers would be self-referential below a minimum peer count.
+        # An index-sourced value (plan 11 review remediation step 20) came
+        # from a genuine NSE sector index, never from these peers, so it
+        # was never self-referential and the gate doesn't apply to it.
+        sector_index_sourced = bool(feats.get("sector_strength_index_sourced"))
+        sector_available = sector_rs is not None and (
+            sector_index_sourced or sector_peers >= min_sector_peers
+        )
         if sector_available:
             s_score = _clamp(60 + sector_rs * 5)
             sector_reason = (
-                f"sector RS {sector_rs:+.1f}% vs Nifty, from {sector_peers} "
-                f"recommended peers in {industry}"
+                f"sector RS {sector_rs:+.1f}% vs Nifty, from the NSE sector index"
+                if sector_index_sourced
+                else f"sector RS {sector_rs:+.1f}% vs Nifty, from {sector_peers} "
+                     f"recommended peers in {industry}"
             )
         else:
             s_score = 50.0
@@ -461,6 +499,37 @@ class RecommendationAnalyzer:
             "pe_vs_sector": pe_sector,
             "valuation_flag": valuation_flag,
         }
+
+        # --- conviction inputs (specs/recommendation-analyzer-revamp.md) ------
+        # Multi-year durability, reusing the compounders screen's OWN gates
+        # (ROE consistency, clean profit/revenue CAGR, flat-or-falling
+        # leverage, OCF/PAT) rather than inventing a second quality model.
+        # `annual_financials` is ALREADY in `feats` whenever the provider
+        # declares that capability (core/features.py) — this adds no fetch.
+        # Each call degrades independently and `conviction_basis` reports
+        # which of the two happened, so a name with no multi-year record can
+        # never read like a verified one.
+        from ..strategies.compounder import (
+            durability_score,
+            ocf_pat_check,
+            quality_durability_score,
+        )
+
+        financials = feats.get("annual_financials")
+        quality = durability = ocf_pat_ratio = None
+        try:
+            quality = quality_durability_score(financials, cfg)
+            if quality is not None:
+                durability = durability_score(quality)
+        except Exception:
+            # degrade gracefully — no durability vote; basis says "single-period"
+            quality = durability = None
+        if financials:
+            try:
+                _, ocf_pat_ratio = ocf_pat_check(fund_raw, financials, cfg)
+            except Exception:
+                ocf_pat_ratio = None  # degrade gracefully — no cash-quality vote
+
         target_progress = None
         if rec.target and rec.target > entry_eff:
             target_progress = _clamp(
@@ -584,6 +653,73 @@ class RecommendationAnalyzer:
             vetoes,
         )
 
+        # --- decision axes and the single call (specs/...-revamp.md) ----------
+        # Two axes instead of one blended number: `conviction` answers "is this
+        # worth OWNING at all", `timing` answers "should I act TODAY at this
+        # price". The horizon decides which one leads, which is what stops a
+        # multi-year holding being downgraded for the crime of having gone up
+        # (decision._blocking_vetoes waives momentum-only flags when long).
+        # `overall`/`health`/`verdict` above are untouched and still emitted —
+        # this layer sits alongside them, it does not replace them.
+        hclass = horizon_class(rec.rec_type, max_age, cfg)
+        conviction, conviction_basis, conviction_reasons = conviction_score(
+            quality,
+            durability,
+            f_score,
+            e_score,
+            valuation,
+            ocf_pat_ratio,
+            liq_score,
+            cfg,
+        )
+        timing, timing_reasons = timing_score(
+            t_score,
+            m_score,
+            v_score,
+            rs_score,
+            in_zone,
+            dist_from_zone,
+            compat,
+            cfg,
+        )
+        # Hard vetoes: things no score may override. Both zero the conviction
+        # axis rather than merely penalising it — an unsellable or pledged
+        # position isn't a cheaper opportunity, it's not ownable.
+        min_adtv = float(cfg.reco_analyzer.decision.get("min_adtv_crore", 1.0))
+        conviction_veto = None
+        if pledge_flag:
+            conviction_veto = f"{pledge_flag}."
+            conviction = 0.0
+        elif snap["adtv_crore"] < min_adtv:
+            conviction_veto = (
+                f"it trades only ₹{snap['adtv_crore']:.1f} crore a day, below the "
+                f"₹{min_adtv:.1f} crore floor needed to reliably get in and out."
+            )
+            conviction = 0.0
+        # `valuation_flag` is deliberately NOT a blocking veto here: it is
+        # already the single heaviest penalty on the conviction axis
+        # (decision.valuation_discipline_score), so counting it again as a hard
+        # AVOID would double-charge the same fact. `pledge_flag` is excluded
+        # because rule 1 above already handles it as a veto.
+        decision = resolve_call(
+            conviction=conviction,
+            timing=timing,
+            hclass=hclass,
+            cfg=cfg,
+            conviction_veto=conviction_veto,
+            position_call=self._position_call(position_row, ctx),
+            health=health,
+            expired=age_days > max_age,
+            vetoes=[v for v in vetoes if v not in (valuation_flag, pledge_flag)],
+            in_zone=in_zone,
+            zone_hi=zone_hi,
+            gain_pct=gain_pct,
+        )
+        size = size_for_call(decision["call"], hclass, current, eff_stop, cfg)
+        changed = build_changed(
+            rec.history, decision["call"], conviction, str(df.index[-1].date())
+        )
+
         # --- historical evidence ----------------------------------------------
         holder = {"score": {"total": overall}}
         attach_evidence(holder, calibration, cfg)
@@ -699,6 +835,46 @@ class RecommendationAnalyzer:
             "health_reason": health_reason,
             "verdict": verdict,
             "verdict_reason": verdict_reason,
+            # --- decision layer (specs/...-revamp.md) — additive; the five
+            # fields above keep their exact prior meaning and consumers.
+            "conviction": conviction,
+            "conviction_basis": conviction_basis,
+            "conviction_reasons": conviction_reasons,
+            "timing": timing,
+            "timing_reasons": timing_reasons,
+            "horizon_class": hclass,
+            "effective_horizon_days": max_age,
+            "decision_score": decision["decision_score"],
+            "call": decision["call"],
+            # short + number-free, for the one-line action list; `call_reason`
+            # carries the full numeric explanation for the detailed surfaces
+            "call_headline": decision["call_headline"],
+            "call_reason": decision["call_reason"],
+            # These weights/thresholds were never validated on a holdout. The
+            # UI must surface this — a retail reader acting on a one-word call
+            # deserves to know it rests on judgment, not on measured edge.
+            "call_calibrated": bool(
+                cfg.reco_analyzer.decision.get("calibrated", False)
+            ),
+            "wait_for_price": decision["wait_for_price"],
+            "waived_vetoes": decision["waived_vetoes"],
+            "size": size,
+            "position": (
+                {
+                    "held": True,
+                    "entry_price": position_row.get("entry_price"),
+                    "entry_date": str(position_row.get("entry_date"))[:10],
+                    "book": position_row.get("book", "trading"),
+                    "unrealized_pct": round(
+                        (current / float(position_row["entry_price"]) - 1) * 100, 2
+                    )
+                    if position_row.get("entry_price")
+                    else None,
+                }
+                if position_row
+                else None
+            ),
+            "changed": changed,
             "risk_metrics": {
                 "atr_pct": round(snap["atr_pct"], 2),
                 "beta": (
@@ -726,6 +902,11 @@ class RecommendationAnalyzer:
                 "overall": round(overall, 2),
                 "health": health,
                 "verdict": verdict,
+                # `call`/`conviction` join the snapshot so the next run can diff
+                # against them and report what changed (build_changed). Older
+                # snapshots predate these keys and are skipped as "no prior".
+                "call": decision["call"],
+                "conviction": conviction,
                 "current_price": round(current, 2),
                 "gain_pct": round(gain_pct, 2),
                 "regime": ctx.regime["trend_regime"],
@@ -817,6 +998,43 @@ class RecommendationAnalyzer:
         return "Watchlist", (
             f"Score ({overall:.0f}/100) isn't strong enough yet to act, but "
             f"keep an eye on it."
+        )
+
+    def _position_call(self, position_row, ctx) -> tuple[str, str] | None:
+        """The call for a symbol the user ALREADY HOLDS, delegated to
+        monitor.py — the platform's one exit rulebook. It dispatches "trading"
+        (R-based momentum ladder) vs "core" (stage_trail) itself, per plan 11
+        steps 25/26, so this is a relabelling of its verdict for a retail
+        reader, never a second opinion on it.
+
+        Returns None when the symbol isn't held, so the ordinary buy-side
+        matrix runs unchanged. A failure to evaluate degrades to HOLD ("do
+        nothing") — never to a buy call for something already owned.
+
+        Note: `evaluate_position` re-fetches this symbol's OHLCV internally.
+        That's a duplicate of the batch fetch, cached by `data.cache_ttl_hours`;
+        threading a pre-fetched frame through monitor.py is a wider change and
+        deliberately out of scope here."""
+        if not position_row:
+            return None
+        try:
+            from ..monitor import evaluate_position
+
+            res = evaluate_position(
+                position_row, self.stack.primary, ctx.benchmark, self.cfg
+            )
+        except Exception:
+            return (
+                "HOLD",
+                "You already hold this, but the position could not be evaluated "
+                "against fresh data — so there's nothing to act on until it can be.",
+            )
+        because = "; ".join(res.get("reasons", [])[:2])
+        return (
+            map_position_verdict(res.get("verdict", "")),
+            f"You already hold this ({res.get('book', 'trading')} book, "
+            f"{res.get('pnl_pct', 0):+.1f}% so far). Position rulebook says "
+            f"{res.get('verdict')}" + (f": {because}." if because else "."),
         )
 
     # ------------------------------------------------------------- portfolio ---

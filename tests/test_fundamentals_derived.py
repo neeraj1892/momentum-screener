@@ -1,6 +1,7 @@
 """Plan 11 step 30: derived-fundamentals layer."""
 
 from screener.fundamentals.derived import (
+    _find_row,
     compute_derived_fundamentals,
     fundamental_coverage_pct,
     interest_coverage,
@@ -154,6 +155,64 @@ def test_compute_derived_fundamentals_full_coverage():
     assert out["fundamental_coverage_pct"] == 100.0
     assert out["revenue_margin_trend"] is not None
     assert out["roce"] is not None
+
+
+# ------------------------------------------------- needle precedence ---
+# Plan 11 review remediation step 13: real yfinance statements co-occur
+# with a decoy row that shares a needle substring -- these fixtures
+# reproduce the two specific measured collisions (revenue, ebit) plus the
+# analogous cash-row case, each containing BOTH the decoy and the correct
+# label so a keys-outer/needles-inner match would silently pick the wrong
+# one depending on dict iteration order alone.
+
+
+def test_find_row_prefers_total_revenue_over_cost_of_revenue_decoy():
+    stmt = {
+        "Reconciled Cost Of Revenue": {"2026-06-30": 999.0},
+        "Total Revenue": {"2026-06-30": 100.0},
+    }
+    row = _find_row(stmt, "total revenue", "revenue")
+    assert row == {"2026-06-30": 100.0}
+
+
+def test_find_row_prefers_ebit_over_ebitda_decoy():
+    # "ebit" is a literal substring of "ebitda" -- the exact-match pass
+    # must resolve this, not needle order alone.
+    stmt = {
+        "Normalized Ebitda": {"2026-06-30": 999.0},
+        "Ebit": {"2026-06-30": 100.0},
+    }
+    row = _find_row(stmt, "ebit", "operating income")
+    assert row == {"2026-06-30": 100.0}
+
+
+def test_find_row_prefers_cash_and_equivalents_over_decoy():
+    stmt = {
+        "Cash Flow From Financing Activities": {"2026-06-30": 999.0},
+        "Cash And Cash Equivalents": {"2026-06-30": 100.0},
+    }
+    row = _find_row(stmt, "cash and cash equivalents", "cash cash equivalents")
+    assert row == {"2026-06-30": 100.0}
+
+
+def test_revenue_margin_trend_selects_correct_row_with_decoy_present():
+    dates = _quarters(n=2)
+    revenue = {d: 100.0 for d in dates}
+    decoy = {d: 999.0 for d in dates}
+    qf = {"Reconciled Cost Of Revenue": decoy, "Total Revenue": revenue}
+    trend = revenue_margin_trend(qf)
+    assert trend is not None
+    assert all(v == 100.0 for v in trend["revenue"])
+
+
+def test_roce_selects_ebit_row_with_ebitda_decoy_present():
+    qf = {"Normalized Ebitda": {"2026-06-30": 999.0}, "Ebit": {"2026-06-30": 150.0}}
+    qbs = {
+        "Stockholders Equity": {"2026-06-30": 800.0},
+        "Total Debt": {"2026-06-30": 200.0},
+    }
+    r = roce(qbs, qf)
+    assert r == round(150.0 / 1000.0, 4)
 
 
 def test_compute_derived_fundamentals_degrades_gracefully_on_fetch_failure():

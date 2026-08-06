@@ -82,6 +82,11 @@ class JsonScanRegistry(ScanRepository):
             "regime": scan_result.regime,
             "detected_regime": scan_result.detected_regime,
             "regime_overridden": scan_result.regime_overridden,
+            # the trading date this scan is pinned to, and the RS reference
+            # cohort it scored against -- both needed to tell a legitimate
+            # day-over-day change from a same-day re-scoring (churn diff)
+            "as_of": scan_result.as_of,
+            "rs_cohort_size": scan_result.rs_cohort_size,
             "trade_today": scan_result.trade_today,
             "sector_table": scan_result.sector_table,
             "candidates": scan_result.candidates,

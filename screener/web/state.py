@@ -55,10 +55,12 @@ class StateStore:
             "last_scan_error": None,
             "scan_progress": None,
             "narrative_backtest": None,
+            "compounders": None,
             "closed_positions": [],
             "watchlist_results": [],
             "trade_today": None,
             "sector_table": [],
+            "auto_validate_log": [],
         }
 
     def _save(self) -> None:
@@ -252,6 +254,56 @@ class StateStore:
             }
             self._save()
 
+    def set_compounders(
+        self, candidates: list[dict] | None = None, error: str | None = None
+    ) -> None:
+        """Last compounders screen run -- plan 11 review remediation step 6,
+        surfaced so the dashboard needs no terminal to see the quality-
+        durability screen (previously CLI-only)."""
+        with self._lock:
+            self._data["compounders"] = {
+                "candidates": candidates or [],
+                "error": error,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            self._save()
+
+    def record_auto_validate_action(
+        self, strategy: str, action: str, gate: dict, conditions: dict,
+        holdout: dict, reason: str,
+    ) -> None:
+        """Audit trail for an automatic evidence-enablement decision (plan
+        11 review remediation step 34) -- `action` is "enabled" |
+        "disabled" | "no_change". Every run is recorded in its own log for
+        traceability, but only an actual enable/disable pushes a dashboard
+        alert -- reusing `alerts`' existing shape/verdict-badge classes
+        (BOOK/EXIT) the same way verdict-change alerts already do, so no
+        frontend change is needed to surface it."""
+        with self._lock:
+            entry = {
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "strategy": strategy,
+                "action": action,
+                "gate": gate,
+                "conditions": conditions,
+                "holdout": holdout,
+                "reason": reason,
+            }
+            self._data.setdefault("auto_validate_log", [])
+            self._data["auto_validate_log"] = (
+                [entry] + self._data["auto_validate_log"]
+            )[:MAX_ALERTS]
+            if action in ("enabled", "disabled"):
+                self._data["alerts"] = (
+                    [{
+                        "time": entry["time"],
+                        "symbol": strategy.upper(),
+                        "verdict": "BOOK" if action == "enabled" else "EXIT",
+                        "message": f"strategy auto-{action}: {reason}"[:200],
+                    }] + self._data["alerts"]
+                )[:MAX_ALERTS]
+            self._save()
+
     # -- positions (positions.yaml is the source of truth) -------------------
 
     def read_positions_raw(self) -> list[dict]:
@@ -374,6 +426,33 @@ class StateStore:
             ]
             self._save()
             return record
+
+    def record_partial(
+        self, symbol: str, price: float, date: str, pct: float = 50.0
+    ) -> dict | None:
+        """Record a partial exit ("BOOK HALF" acted on) -- appends to the
+        position's `partials` list in positions.yaml. Previously nothing
+        wrote this field at all (only a test set it directly), so
+        monitor.py's post-T1 "trail the remainder" branch was unreachable
+        in production and the monitor repeated "BOOK HALF" every cycle
+        forever, even once the user had actually booked half (plan 11
+        review remediation step 16)."""
+        with self._lock:
+            positions = self.read_positions_raw()
+            sym = symbol.upper()
+            match = next(
+                (p for p in positions if str(p["symbol"]).upper() == sym), None
+            )
+            if match is None:
+                return None
+            partial = {
+                "price": round(float(price), 2),
+                "date": str(date),
+                "pct": float(pct),
+            }
+            match.setdefault("partials", []).append(partial)
+            self._write_positions(positions)
+            return match
 
     def remove_position(self, symbol: str) -> bool:
         with self._lock:
