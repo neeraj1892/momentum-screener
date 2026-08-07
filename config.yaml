@@ -258,6 +258,13 @@ universe:
 data:
   lookback_days: 400            # calendar days of history to download
   cache_dir: ".cache"
+  auto_reconcile: true          # a scan forward-fills the two historical stores
+                                # (bhavcopy OHLCV + dated universe lists) up to the
+                                # last completed session — fire-and-forget, never
+                                # blocks or fails a scan. Set false to freeze them.
+  universe_history_max_staleness_days: 30  # reconcile writes a fresh dated
+                                # constituent snapshot only when the newest one is
+                                # older than this many days.
   cache_ttl_hours: 12
   cache_keep_dates: 3           # a scan prunes price cache to the newest N session
                                 # dates (date-keyed cache never overwrites old days).

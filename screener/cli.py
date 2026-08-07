@@ -255,6 +255,34 @@ def _maybe_trigger_narrative_recal(cfg) -> None:
         )
 
 
+def _maybe_reconcile(cfg) -> None:
+    """Forward-fill the two historical stores (bhavcopy OHLCV + dated universe
+    lists) up to the last completed session. Gated on `data.auto_reconcile`
+    (default true). Fire-and-forget: spawns a detached `reconcile` subprocess
+    so it never delays picks and its failure can't fail a scan; reconcile_all
+    self-guards with a lock marker so two scans never reconcile concurrently."""
+    try:
+        data = cfg.get("data") if hasattr(cfg, "get") else None
+        if data is not None and not bool(data.get("auto_reconcile", True)):
+            return
+        from .data.reconcile import reconcile_in_progress
+
+        if reconcile_in_progress(cfg):
+            return  # a reconcile is already in flight
+        import subprocess
+
+        subprocess.Popen(
+            [sys.executable, "-m", "screener.cli", "reconcile"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "auto-reconcile trigger failed", exc_info=True
+        )
+
+
 def _prune_price_cache(cfg) -> None:
     """Keep only `data.cache_keep_dates` recent session-dates of price cache —
     the date-keyed cache otherwise grows unbounded on a machine scanned
@@ -307,6 +335,7 @@ def cmd_scan(args) -> int:
         )
     _print_churn(cfg)
     _maybe_trigger_narrative_recal(cfg)
+    _maybe_reconcile(cfg)
     picks = result.top_picks(int(cfg.scoring.top_n))
     # persist for the web dashboard + permanent pick history
     try:
@@ -1398,6 +1427,14 @@ def cmd_backtest(args) -> int:
     return 0
 
 
+def cmd_reconcile(args) -> int:
+    cfg = load_config(args.config)
+    from .data.reconcile import reconcile_all
+
+    print(json.dumps(reconcile_all(cfg), indent=2, default=str))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     p = argparse.ArgumentParser(
@@ -1599,6 +1636,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--symbols", nargs="*")
     b.add_argument("--json", help="write metrics + trade log to JSON")
     b.set_defaults(func=cmd_backtest)
+
+    rec = sub.add_parser(
+        "reconcile", help="forward-fill the bhavcopy + universe history stores"
+    )
+    rec.set_defaults(func=cmd_reconcile)
 
     args = p.parse_args(argv)
     return args.func(args)

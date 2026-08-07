@@ -289,6 +289,7 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     def run_scan_background(regime_override: str | None = None) -> None:
         from ..cli import (
             _auto_populate_earnings_calendar,
+            _maybe_reconcile,
             _maybe_trigger_narrative_recal,
             _prune_price_cache,
         )
@@ -341,6 +342,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             # artifact is stale (config changed OR older than max_staleness_days)
             # so the NEXT scan shows fresh labels. Fire-and-forget; never delays picks.
             _maybe_trigger_narrative_recal(cfg)
+            # Forward-fill the two frozen historical stores up to the last
+            # completed session. Fire-and-forget (detached subprocess, lock-
+            # guarded); never delays picks or fails the scan.
+            _maybe_reconcile(cfg)
             # Picks are already persisted above -- the post-scan deep-data
             # stage (step 30: compounders, then per-strategy validation)
             # runs in its own thread/Event from here so it can never delay a
