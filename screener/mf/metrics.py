@@ -102,6 +102,56 @@ def risk_metrics(nav: pd.Series, rf: float = 0.0) -> dict:
     }
 
 
+def sip_xirr(nav: pd.Series, years: int) -> float | None:
+    """Annualized return (%) on a monthly SIP over the trailing `years` — the
+    number Indian retail investors actually track. ₹1 invested on the 1st of
+    each month; final value = accumulated units × latest NAV; solved via the
+    project XIRR. None if the fund is younger than the window."""
+    from ..core.portfolio import xirr
+
+    last = nav.index[-1]
+    start = last - pd.DateOffset(years=years)
+    if nav.index[0] > start:
+        return None
+    units = 0.0
+    cashflows: list[tuple] = []
+    for d in pd.date_range(start, last, freq="MS"):
+        px = nav.asof(d)
+        if pd.isna(px) or px <= 0:
+            continue
+        cashflows.append((d, -1.0))
+        units += 1.0 / float(px)
+    if len(cashflows) < 2:
+        return None
+    cashflows.append((last, units * float(nav.iloc[-1])))
+    r = xirr(cashflows)
+    return None if r is None else round(r * 100, 2)
+
+
+def calendar_year_returns(nav: pd.Series, n_years: int = 6) -> dict:
+    """Year-by-year return (%) — {"2021": 30.2, "2022": -4.1, ...} — using each
+    prior year-end NAV as the base (first year falls back to its first NAV).
+    Shows consistency in plain terms."""
+    out = {}
+    for y in sorted(set(nav.index.year))[-n_years:]:
+        end = nav.asof(pd.Timestamp(y, 12, 31))
+        prev = nav.asof(pd.Timestamp(y - 1, 12, 31))
+        base = prev if not pd.isna(prev) else nav[nav.index.year == y].iloc[0]
+        if pd.isna(end) or pd.isna(base) or base <= 0:
+            continue
+        out[str(y)] = round(float(end / base - 1) * 100, 2)
+    return out
+
+
+def lumpsum_growth(nav: pd.Series, amount: float = 10000) -> dict:
+    """₹`amount` invested 1y/3y/5y ago -> its value today. CAGR made concrete."""
+    out = {}
+    for y in (1, 3, 5):
+        r = _trailing_return(nav, pd.DateOffset(years=y))
+        out[f"grow_{y}y"] = round(amount * (1 + r)) if r is not None else None
+    return out
+
+
 def track_record_years(nav: pd.Series) -> float:
     if len(nav) < 2:
         return 0.0
@@ -114,6 +164,11 @@ def compute_metrics(nav: pd.Series, rf: float = 0.0) -> dict:
         **trailing_returns(nav),
         **rolling_consistency(nav),
         **risk_metrics(nav, rf=rf),
+        "sip_1y_pct": sip_xirr(nav, 1),
+        "sip_3y_pct": sip_xirr(nav, 3),
+        "sip_5y_pct": sip_xirr(nav, 5),
+        "calendar_returns": calendar_year_returns(nav),
+        **lumpsum_growth(nav),
         "track_record_years": track_record_years(nav),
         "n_obs": int(len(nav)),
     }

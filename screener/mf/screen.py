@@ -24,6 +24,58 @@ from . import rating as mfr
 # lookback selector -> the trailing-return field it maps to
 _LOOKBACK_FIELD = {"1m": "ret_1m_pct", "3m": "ret_3m_pct", "6m": "ret_6m_pct"}
 
+# plain-language phrases so the UI never shows a raw rating label or Greek metric
+_HEADLINE = {
+    "short": {
+        "Strong": "On a strong run",
+        "Improving": "Warming up",
+        "Neutral": "Middling lately",
+        "Weak": "Sluggish lately",
+    },
+    "long": {
+        "Strong": "Strong long-term compounder",
+        "Steady": "Steady compounder",
+        "Neutral": "Average over the long run",
+        "Weak": "Long-term laggard",
+    },
+}
+
+
+def _risk_phrase(mdd):
+    if mdd is None:
+        return "risk unknown"
+    if mdd > -15:
+        return "shallow dips"
+    if mdd > -30:
+        return "moderate dips"
+    return "can fall hard"
+
+
+def _consistency_phrase(c):
+    if c is None:
+        return "short history"
+    if c >= 90:
+        return "very consistent"
+    if c >= 70:
+        return "mostly consistent"
+    return "patchy year to year"
+
+
+def plain_verdict(row: dict, screen: str) -> dict:
+    """One plain sentence + supporting phrases — no rating jargon, no Greek."""
+    key = "short" if screen == "short" else "long"
+    label = row.get(f"{key}_label")
+    headline = _HEADLINE[key].get(label, "—")
+    risk = _risk_phrase(row.get("max_drawdown_pct"))
+    consistency = _consistency_phrase(row.get("rolling_1y_consistency_pct"))
+    return {
+        "headline": headline,
+        "risk": risk,
+        "consistency": consistency,
+        "sentence": f"{headline} · {consistency} · {risk}",
+    }
+
+
 # default sort (field, descending) per screen
 SCREEN_SORT = {
     "short": ("ret_3m_pct", True),
@@ -127,6 +179,8 @@ def evaluate_universe(
         )
 
     _attach_sector_ratings(rows, lookback="3m")
+    for r in rows:
+        r["plain"] = plain_verdict(r, screen or "long")
     return {
         "rows": rows,
         "n_universe": n_universe,
@@ -168,9 +222,30 @@ def sector_leaderboard(rows: list[dict], lookback: str = "3m") -> list[dict]:
     med = float(pd.Series(list(panel.values())).median()) if panel else 0.0
     for r in ranked:
         s = r["sector"]
+        leading = r["momentum"] > med
+        accel = bool(fast.get(s, 0.0) > slow.get(s, 0.0))
         r["rel_strength"] = round(r["momentum"] - med, 2)
-        r["accelerating"] = bool(fast.get(s, 0.0) > slow.get(s, 0.0))
+        r["accelerating"] = accel
         r["n_funds"] = sum(1 for x in rows if x.get("sector") == s)
+        # plain guidance: what a rotator should read from this row
+        if leading and accel:
+            r["guide"] = "Leading and speeding up — favourable to add"
+        elif leading:
+            r["guide"] = "Leading but cooling — ride, don't chase"
+        elif accel:
+            r["guide"] = "Catching up — watch, not yet leading"
+        else:
+            r["guide"] = "Lagging — avoid for now"
+        # the single best fund to express the theme (highest short-term score)
+        in_sec = [x for x in rows if x.get("sector") == s]
+        in_sec.sort(key=lambda x: x.get("short_score") or 0, reverse=True)
+        if in_sec:
+            best = in_sec[0]
+            r["top_pick"] = {
+                "scheme_code": best["scheme_code"],
+                "scheme_name": best["scheme_name"],
+                "verdict": best.get("plain", {}).get("sentence"),
+            }
     return ranked
 
 
@@ -210,18 +285,43 @@ def _multiselect(rows, field, id_, label, help_):
     }
 
 
+# plain-language sort choices per screen: (label, row-field, descending)
+SORT_OPTIONS = {
+    "short": [
+        ("Best recent run (3m)", "ret_3m_pct", True),
+        ("Best SIP return (3y)", "sip_3y_pct", True),
+        ("Steadiest", "rolling_1y_consistency_pct", True),
+        ("Smallest dips", "max_drawdown_pct", True),
+    ],
+    "long": [
+        ("Best SIP return (5y)", "sip_5y_pct", True),
+        ("Best annual growth (5y)", "cagr_5y_pct", True),
+        ("Steadiest", "rolling_1y_consistency_pct", True),
+        ("Smallest dips", "max_drawdown_pct", True),
+    ],
+    "sector": [
+        ("Best recent run (3m)", "ret_3m_pct", True),
+        ("Best SIP return (3y)", "sip_3y_pct", True),
+    ],
+}
+
+
 def filter_schema(screen: str, rows: list[dict]) -> list[dict]:
-    """Per-screen filter definitions with data-derived bounds/options. Each
-    filter's `id` is the query-param name; the UI renders controls generically
-    and round-trips the value back under that id."""
-    fh = _multiselect(rows, "fund_house", "fund_house", "Fund house", "Filter by AMC")
-    cat = _multiselect(rows, "category", "category", "Category", "AMFI category")
+    """Per-screen filter definitions with data-derived bounds/options, in plain
+    language (no Greek, no jargon). Each filter's `id` is the query-param name;
+    the UI renders controls generically and round-trips the value back."""
+    fh = _multiselect(
+        rows, "fund_house", "fund_house", "Fund house", "The AMC that runs the fund"
+    )
+    cat = _multiselect(
+        rows, "category", "category", "Fund type", "e.g. Large Cap, Flexi Cap, ELSS"
+    )
     search = {
         "id": "q",
         "label": "Search by name",
         "type": "search",
         "default": "",
-        "help": "Match scheme name",
+        "help": "Type part of the fund's name",
     }
 
     def track(default):
@@ -231,8 +331,8 @@ def filter_schema(screen: str, rows: list[dict]) -> list[dict]:
                 "track_record_years",
                 "min_track_record",
                 0.5,
-                "Min track record (years)",
-                "Minimum years of NAV history",
+                "Running at least (years)",
+                "How long the fund has existed",
             ),
             "default": default,
         }
@@ -240,53 +340,36 @@ def filter_schema(screen: str, rows: list[dict]) -> list[dict]:
     if screen == "short":
         return [
             cat,
-            {
-                "id": "rating",
-                "label": "Short-term rating",
-                "type": "multiselect",
-                "options": mfr._SHORT_LABELS,
-                "default": [],
-                "help": "Rating bucket",
-            },
             _range(
                 rows,
                 "ret_3m_pct",
                 "min_3m_return",
                 1.0,
-                "3-month return ≥",
-                "Minimum 3-month return",
+                "Up at least (last 3 months) %",
+                "Only funds that rose this much recently",
             ),
             _range(
                 rows,
-                "ret_6m_pct",
-                "min_6m_return",
+                "cagr_3y_pct",
+                "min_3y_cagr",
                 1.0,
-                "6-month return ≥",
-                "Minimum 6-month return",
+                "Annual growth at least (3y) %",
+                "Average yearly growth over 3 years",
             ),
             {
                 "id": "uptrend_only",
-                "label": "Uptrend only",
+                "label": "Only funds trending up",
                 "type": "toggle",
                 "default": False,
-                "help": "NAV above short MA and rising",
+                "help": "Price above its recent average and rising",
             },
-            _range(
-                rows,
-                "vol_pct",
-                "max_volatility",
-                1.0,
-                "Max volatility ≤",
-                "Cap annualized volatility",
-                permissive="max",
-            ),
             _range(
                 rows,
                 "max_drawdown_pct",
                 "min_drawdown",
                 1.0,
-                "Max drawdown ≥ (less negative)",
-                "Exclude funds far below peak",
+                "Won't fall more than %",
+                "Worst drop from a peak it has ever seen",
             ),
             track(1.0),
             fh,
@@ -295,48 +378,37 @@ def filter_schema(screen: str, rows: list[dict]) -> list[dict]:
     if screen == "long":
         return [
             cat,
-            {
-                "id": "rating",
-                "label": "Long-term rating",
-                "type": "multiselect",
-                "options": mfr._LONG_LABELS,
-                "default": [],
-                "help": "Rating bucket",
-            },
+            _range(
+                rows,
+                "sip_5y_pct",
+                "min_sip_5y",
+                1.0,
+                "SIP return at least (5y) %",
+                "Return on a monthly SIP over the last 5 years",
+            ),
             _range(
                 rows,
                 "cagr_5y_pct",
                 "min_5y_cagr",
                 1.0,
-                "5-year CAGR ≥",
-                "Minimum 5-year CAGR",
-            ),
-            _range(
-                rows,
-                "cagr_3y_pct",
-                "min_3y_cagr",
-                1.0,
-                "3-year CAGR ≥",
-                "Minimum 3-year CAGR",
+                "Annual growth at least (5y) %",
+                "Average yearly growth over 5 years",
             ),
             _range(
                 rows,
                 "rolling_1y_consistency_pct",
                 "min_consistency",
                 1.0,
-                "Rolling-return consistency ≥",
-                "% of 1y windows positive",
+                "Consistency at least %",
+                "Share of one-year stretches that made money",
             ),
             _range(
                 rows,
                 "max_drawdown_pct",
                 "min_drawdown",
                 1.0,
-                "Max drawdown ≥ (less negative)",
-                "Downside protection",
-            ),
-            _range(
-                rows, "sortino", "min_sortino", 0.1, "Sortino ≥", "Risk-adjusted return"
+                "Won't fall more than %",
+                "Worst drop from a peak it has ever seen",
             ),
             track(3.0),
             fh,
@@ -346,35 +418,35 @@ def filter_schema(screen: str, rows: list[dict]) -> list[dict]:
     return [
         {
             "id": "lookback",
-            "label": "Momentum lookback",
+            "label": "Momentum over",
             "type": "single-select",
             "options": ["1m", "3m", "6m"],
             "default": "3m",
-            "help": "Drives the ranking",
+            "help": "Time window used to rank themes",
         },
         {
             "id": "top_sectors",
-            "label": "Top-N sectors",
+            "label": "Show top themes",
             "type": "range",
             "min": 1,
             "max": 10,
             "step": 1,
             "default": 5,
-            "help": "Leaders only",
+            "help": "How many leading themes to show",
         },
         {
             "id": "outperforming_only",
-            "label": "Outperforming market only",
+            "label": "Only themes beating the market",
             "type": "toggle",
             "default": False,
-            "help": "Relative strength > 0",
+            "help": "Ahead of the average theme",
         },
         {
             "id": "accelerating_only",
-            "label": "Accelerating only",
+            "label": "Only themes still speeding up",
             "type": "toggle",
             "default": False,
-            "help": "Short lookback momentum > long",
+            "help": "Getting stronger, not fading",
         },
         track(1.0),
         fh,
@@ -444,6 +516,10 @@ def apply_filters(
             if not _gte(r, "max_drawdown_pct", params, "min_drawdown"):
                 continue
             if not _gte(r, "sortino", params, "min_sortino"):
+                continue
+            if not _gte(r, "sip_5y_pct", params, "min_sip_5y"):
+                continue
+            if not _gte(r, "sip_3y_pct", params, "min_sip_3y"):
                 continue
         out.append(r)
 

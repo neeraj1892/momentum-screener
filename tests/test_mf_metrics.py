@@ -52,3 +52,21 @@ def test_insufficient_history_is_none_not_zero():
     assert tr["ret_3m_pct"] is not None
     assert tr["cagr_5y_pct"] is None  # can't have a 5y CAGR from 1y of data
     assert m.rolling_consistency(_grow(0.10, 3))["rolling_1y_consistency_pct"] == 100.0
+
+
+def test_sip_xirr_matches_cagr_for_fixed_growth():
+    # A fund compounding at a constant 12%/yr: a SIP into it earns ~12% XIRR too.
+    nav = _grow(0.12, 6)
+    assert m.sip_xirr(nav, 5) == pytest.approx(12.0, abs=0.5)
+    assert m.sip_xirr(nav, 10) is None  # younger than the window
+
+
+def test_calendar_year_and_lumpsum_growth():
+    nav = _grow(0.10, 4)  # 2018..2021-ish, ~10%/yr
+    cal = m.calendar_year_returns(nav)
+    # full interior years land near 10%
+    interior = [v for k, v in cal.items() if k in ("2019", "2020")]
+    assert interior and all(abs(v - 10.0) < 1.5 for v in interior)
+    grow = m.lumpsum_growth(nav, amount=10000)
+    assert grow["grow_1y"] == pytest.approx(11000, abs=100)  # +10% in a year
+    assert grow["grow_5y"] is None  # only 4y of history

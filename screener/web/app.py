@@ -1237,6 +1237,8 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             "min_5y_cagr": f("min_5y_cagr"),
             "min_consistency": f("min_consistency"),
             "min_sortino": f("min_sortino"),
+            "min_sip_5y": f("min_sip_5y"),
+            "min_sip_3y": f("min_sip_3y"),
             "min_drawdown": f("min_drawdown"),
             "max_volatility": f("max_volatility"),
             "uptrend_only": qp.get("uptrend_only") in ("1", "true", "True"),
@@ -1259,6 +1261,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
     def funds_js():
         return FileResponse(STATIC / "funds.js", media_type="application/javascript")
 
+    @app.get("/funds.css")
+    def funds_css():
+        return FileResponse(STATIC / "funds.css", media_type="text/css")
+
     @app.get("/api/funds/schema")
     def api_funds_schema(screen: str = "long"):
         ev = _funds_eval(screen)
@@ -1266,6 +1272,10 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
             "screen": screen,
             "filters": _mfs.filter_schema(screen, ev["rows"]),
             "sort_default": _mfs.SCREEN_SORT.get(screen),
+            "sort_options": [
+                {"label": lab, "field": fld, "desc": desc}
+                for lab, fld, desc in _mfs.SORT_OPTIONS.get(screen, [])
+            ],
             "n_universe": ev["n_universe"],
             "n_evaluated": ev["n_evaluated"],
             "capped": ev["capped"],

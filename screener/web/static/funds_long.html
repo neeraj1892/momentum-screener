@@ -3,51 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Funds — Long-term</title>
-<style>
-  :root { --bg:#0f1216; --card:#181c22; --text:#e6e9ee; --dim:#8b95a3; --accent:#4ea1ff; --ok:#2ecc71; --warn:#e0a23a; }
-  * { box-sizing:border-box; }
-  body { margin:0; padding:20px; background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; }
-  nav.topnav { display:flex; gap:16px; align-items:center; margin-bottom:16px; flex-wrap:wrap; }
-  nav.topnav a { color:var(--dim); font-size:13px; font-weight:600; text-decoration:none; padding-bottom:4px; border-bottom:2px solid transparent; }
-  nav.topnav a.active { color:var(--accent); border-bottom-color:var(--accent); }
-  nav .grp { color:#5b6472; font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
-  h1 { font-size:20px; margin:0 0 4px; } .lead { color:var(--dim); margin:0 0 16px; }
-  #summary { color:var(--dim); font-size:12px; margin-bottom:12px; }
-  #filters { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:12px; background:var(--card); padding:14px; border-radius:10px; margin-bottom:16px; }
-  .fctl { display:flex; flex-direction:column; gap:4px; font-size:12px; }
-  .fctl label { color:var(--dim); font-weight:600; }
-  .fctl input[type=range] { width:100%; } .fctl .val { color:var(--accent); font-variant-numeric:tabular-nums; }
-  .fctl select, .fctl input[type=text] { background:#0f1216; color:var(--text); border:1px solid #2a303a; border-radius:6px; padding:5px; }
-  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:10px; overflow:hidden; }
-  th,td { padding:8px 10px; text-align:right; border-bottom:1px solid #232a33; white-space:nowrap; }
-  th:nth-child(2),td:nth-child(2){ text-align:left; max-width:340px; overflow:hidden; text-overflow:ellipsis; }
-  th { color:var(--dim); font-size:11px; text-transform:uppercase; } th.sortable{cursor:pointer;} th.sortable:hover{color:var(--text);}
-  tr.frow, tr.secrow { cursor:pointer; } tr.frow:hover, tr.secrow:hover { background:#1e242c; }
-  .score { color:var(--accent); font-variant-numeric:tabular-nums; } .count { color:var(--dim); font-size:12px; margin:8px 0; }
-  h3 { margin:18px 0 8px; font-size:15px; }
-  .badge { font-size:11px; padding:2px 8px; border-radius:10px; margin-left:8px; } .badge.ok{ background:rgba(46,204,113,.15); color:var(--ok);} .badge.warn{ background:rgba(224,162,58,.15); color:var(--warn);}
-  #detail { display:none; position:fixed; inset:0; background:rgba(0,0,0,.6); align-items:center; justify-content:center; padding:20px; z-index:10; }
-  .modal-inner { background:var(--card); border-radius:12px; padding:20px; max-width:640px; width:100%; max-height:90vh; overflow:auto; position:relative; }
-  .modal-inner .x { position:absolute; top:12px; right:12px; background:none; border:none; color:var(--dim); font-size:18px; cursor:pointer; }
-  .modal-inner h2 { margin:0 0 2px; font-size:17px; } .sub { color:var(--dim); font-size:12px; margin-bottom:12px; }
-  .spark { width:100%; height:120px; display:block; } .sparkax { display:flex; justify-content:space-between; color:var(--dim); font-size:11px; margin-bottom:12px; }
-  .ratings { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:12px 0; }
-  table.mini td { text-align:left; padding:2px 6px; font-size:11px; border:none; } .trailing { color:var(--dim); font-size:12px; }
-  .err { color:#e05a5a; }
-</style>
+<title>Funds to hold for years</title>
+<link rel="stylesheet" href="/funds.css">
 </head>
 <body>
 <nav class="topnav">
   <a href="/">Screener</a>
   <a href="/reco">Recommendation Analyzer</a>
   <span class="grp">Funds</span>
-  <a href="/funds/short">Short-term</a>
-  <a href="/funds/long" class="active">Long-term</a>
-  <a href="/funds/sector">Sector rotation</a>
+  <a href="/funds/short">Ride a trend</a>
+  <a href="/funds/long" class="active">Hold for years</a>
+  <a href="/funds/sector">Leading themes</a>
 </nav>
-<h1>Long-term funds</h1>
-<p class="lead">Core/wealth view — good compounding, consistent, survives drawdowns. Sorted by 5-year CAGR.</p>
+<h1>Funds to hold for years</h1>
+<p class="lead">Steady compounders for money you won't touch for a while. We show what a monthly SIP would have earned, and how far each fund has fallen in bad times.</p>
 <div id="summary">Loading…</div>
 <div id="filters"></div>
 <div id="results"></div>
