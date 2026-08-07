@@ -20,6 +20,13 @@ from .provider import MarketDataProvider, normalize_ohlcv
 
 log = logging.getLogger(__name__)
 
+# yfinance logs a per-symbol ERROR ("possibly delisted; no timezone found",
+# "Invalid Crumb") for every ticker it can't serve. With a point-in-time
+# universe that deliberately includes since-delisted names, that floods stderr
+# with expected noise — the caller falls back to the bhavcopy store or skips.
+# Silence yfinance's own logger; our LookupError/return-None path still governs.
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+
 # Fundamental fields we try to extract from yfinance's info dict.
 _FUNDAMENTAL_FIELDS = {
     "returnOnEquity": "roe",  # fraction, e.g. 0.18

@@ -348,9 +348,13 @@ def reconcile_universe_history(
             "staleness_days": stale_days,
         }
 
-    from .universe import load_broad_listed_universe
+    from .universe import load_constituents
 
-    df = load_broad_listed_universe(refresh)
+    # The main universe_history tracks the SCAN universe (Nifty Total Market),
+    # not the broad EQUITY_L list: backtests test the scan universe point-in-time,
+    # and the broad list drags in ETFs/tiny junk that flood the price fetch with
+    # 404s. (The broad list stays the microcap screen's own concern.)
+    df = load_constituents(refresh)
     out = (
         pd.DataFrame(
             {

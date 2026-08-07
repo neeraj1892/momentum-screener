@@ -1175,10 +1175,16 @@ def cmd_narrative_backtest(args) -> int:
     lookback = int(years * 365) + 400
 
     print(f"Loading {len(uni)} histories ({years}y)...")
+    from .data.bhavcopy_prices import get_ohlcv_or_bhavcopy
+
     histories = {}
     for row in uni.itertuples(index=False):
         try:
-            histories[row.symbol] = provider.get_ohlcv(row.symbol, lookback)
+            # point-in-time universe includes since-delisted names; fall back to
+            # the bhavcopy store (yfinance can't price them) instead of 404-flooding
+            histories[row.symbol] = get_ohlcv_or_bhavcopy(
+                provider, row.symbol, lookback
+            )
         except Exception:
             continue
     benchmark = provider.get_benchmark_ohlcv(lookback)
