@@ -33,10 +33,49 @@ NSE_MICROCAP250_URL = (
     "https://archives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
 )
 MICROCAP_SNAPSHOT_PATH = (
-    Path(__file__).resolve().parent.parent.parent
-    / "data"
-    / "microcap250_snapshot.csv"
+    Path(__file__).resolve().parent.parent.parent / "data" / "microcap250_snapshot.csv"
 )
+
+
+# Broad current NSE listed EQ universe — the security master (~2400 EQ
+# symbols), the candidate pool for a GENUINE micro-cap screen (the Nifty
+# Microcap 250 turned out to be all small-caps by real market cap). No
+# industry column here (the master doesn't carry one); it's filled downstream
+# as None, and cap tier is decided by real market cap, not index membership.
+NSE_EQUITY_MASTER_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+EQUITY_MASTER_SNAPSHOT_PATH = Path(__file__).resolve().parent / "equity_l_snapshot.csv"
+
+
+def load_broad_listed_universe(refresh: bool = True) -> pd.DataFrame:
+    """Return DataFrame[symbol, name, industry] of the full current NSE
+    listed EQ universe from NSE's security master (~2400 rows), bundled
+    snapshot fallback. `industry` is None (the master carries none) — the
+    micro-cap screen classifies by real market cap, not sector, so this is
+    left blank rather than fabricated."""
+    df = None
+    if refresh:
+        try:
+            import requests
+
+            resp = requests.get(
+                NSE_EQUITY_MASTER_URL, timeout=20, headers={"User-Agent": "Mozilla/5.0"}
+            )
+            resp.raise_for_status()
+            df = pd.read_csv(io.StringIO(resp.text))
+            log.info("Fetched %d listed EQ symbols from NSE master", len(df))
+        except Exception as exc:
+            log.warning("NSE equity master fetch failed (%s); using snapshot", exc)
+    if df is None:
+        df = pd.read_csv(EQUITY_MASTER_SNAPSHOT_PATH)
+
+    df.columns = [c.strip().lower().replace(" ", "_") for c in df.columns]
+    df = df.rename(columns={"name_of_company": "name"})
+    df = df[df["series"].str.strip() == "EQ"]
+    df = df[~df["symbol"].str.upper().str.startswith("DUMMY")]
+    df = df[df["isin_number"].str.startswith("INE", na=False)]
+    result = df[["symbol", "name"]].reset_index(drop=True)
+    result["industry"] = None
+    return result
 
 
 def _enrich_with_financedatabase(df: pd.DataFrame) -> None:
@@ -132,7 +171,9 @@ def load_microcap_constituents(refresh: bool = True) -> pd.DataFrame:
             df = pd.read_csv(io.StringIO(resp.text))
             log.info("Fetched %d microcap constituents from NSE", len(df))
         except Exception as exc:
-            log.warning("NSE microcap constituent fetch failed (%s); using snapshot", exc)
+            log.warning(
+                "NSE microcap constituent fetch failed (%s); using snapshot", exc
+            )
     if df is None:
         df = pd.read_csv(MICROCAP_SNAPSHOT_PATH)
 

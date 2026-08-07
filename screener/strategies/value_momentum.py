@@ -1,7 +1,9 @@
 """Value + Momentum — the hard intersection: a fundamentally cheap/quality stock
 that is ALSO in a confirmed uptrend. The Buffett/Jhunjhunwala sweet spot — a sound
-business the market is already rewarding. Rare by design: a name must clear BOTH the
-value gates AND the trend gate, so expect few picks.
+business the market is already rewarding. Free fundamental data is too thin to hard-gate
+on, so instead of rejecting on missing value/trend data this SCORES every tradable name
+and ranks by `match_quality` (full = cheap-AND-trending, then value-only / trend-only,
+then weak), flagging exactly what each name missed. The genuine full matches sort first.
 
 Ships enabled by explicit user request but UNVALIDATED: like `value`, it depends on
 fundamentals that have no free point-in-time history, so it cannot be run through the
@@ -66,32 +68,21 @@ class ValueMomentumStrategy(Strategy):
         industry = features.get("industry", "")
         fund = features.get("fundamentals_raw", {})
 
-        # --- VALUE gate: a genuine quality/value buy, not junk and not overvalued ---
+        # --- VALUE + TREND: SCORE, never hard-reject. Free fundamental data is
+        # too thin to gate on -- a rejected name is usually rejected on MISSING
+        # data, not on being bad. So we always score and rank, and flag what
+        # each name missed; the pipeline takes top_n per mode, so the genuine
+        # cheap-AND-trending names still surface at the top.
         from ..scoring.value import value_score, value_vetoes
 
         vvetoes = value_vetoes(df, snap, fund, cfg, industry=industry)
-        if vvetoes:
-            return {
-                "symbol": sym,
-                "status": "rejected",
-                "stage": "value_veto",
-                "reasons": vvetoes,
-            }
+        value_ok = not vvetoes
 
-        # --- TREND gate: must be in a confirmed uptrend ---
         aligned = features["ema_alignment"]["aligned"]
         align_fails = features["ema_alignment"]["failures"]
-        if not aligned:
-            return {
-                "symbol": sym,
-                "status": "rejected",
-                "stage": "trend_gate",
-                "reasons": [
-                    "a value buy, but not in an uptrend: " + "; ".join(align_fails)
-                ],
-            }
+        trend_ok = aligned
 
-        # --- RISK vetoes ---
+        # --- RISK vetoes (hard reject: safety) ---
         from ..filters.risk import risk_vetoes
 
         rvetoes = risk_vetoes(
@@ -123,12 +114,34 @@ class ValueMomentumStrategy(Strategy):
         )
         w = self.VALUE_WEIGHT
         blended = w * float(vscore["total"]) + (1 - w) * float(mscore["total"])
+
+        # match_quality ranks a genuine cheap-AND-trending name above a
+        # one-legged near-miss: full x1.0, partial x0.85, weak x0.7. The
+        # penalty is applied to score.total, which is the pipeline's primary
+        # ranking key, so full matches sort to the top.
+        if value_ok and trend_ok:
+            match_quality, penalty = "full", 1.0
+        elif value_ok:
+            match_quality, penalty = "value-only", 0.85
+        elif trend_ok:
+            match_quality, penalty = "trend-only", 0.85
+        else:
+            match_quality, penalty = "weak", 0.7
+        blended *= penalty
+
         score = {
             "total": round(blended, 2),
             "grade": _grade(blended),
             "components": {"value": vscore["total"], "momentum": mscore["total"]},
             "weights": {"value": round(w, 2), "momentum": round(1 - w, 2)},
+            "match_quality": match_quality,
         }
+
+        flags: list[str] = []
+        if not trend_ok:
+            flags.append("not in an uptrend: " + "; ".join(align_fails))
+        if not value_ok:
+            flags.append("value concern: " + vvetoes[0])
 
         # --- TRADE PLAN: ride the trend (momentum plan) ---
         from ..scoring.recommender import (
@@ -155,11 +168,29 @@ class ValueMomentumStrategy(Strategy):
             sym, features.get("name", ""), mscore, snap, plan, []
         )
         explanation["mode"] = "value_momentum"
-        explanation.setdefault("why_selected", []).insert(
-            0,
-            f"cheap/quality AND trending — clears both the value gates and the uptrend "
-            f"gate (value {vscore['total']}, momentum {mscore['total']})",
-        )
+        if match_quality == "full":
+            headline = (
+                f"cheap/quality AND trending — clears both the value gates and the "
+                f"uptrend gate (value {vscore['total']}, momentum {mscore['total']})"
+            )
+        elif match_quality == "value-only":
+            headline = (
+                f"cheap/quality but NOT trending — a value read only "
+                f"(value {vscore['total']}, momentum {mscore['total']})"
+            )
+        elif match_quality == "trend-only":
+            headline = (
+                f"trending but NOT cheap/quality — a momentum read only "
+                f"(value {vscore['total']}, momentum {mscore['total']})"
+            )
+        else:
+            headline = (
+                f"neither clearly cheap nor trending — weak on both legs "
+                f"(value {vscore['total']}, momentum {mscore['total']})"
+            )
+        explanation.setdefault("why_selected", []).insert(0, headline)
+        explanation["match_quality"] = match_quality
+        explanation["flags"] = flags
 
         from ..pipeline import _risk_metrics
 
@@ -171,6 +202,8 @@ class ValueMomentumStrategy(Strategy):
             "mode": "value_momentum",
             "strategy": self.name,
             "horizon": self.horizon,
+            "match_quality": match_quality,
+            "flags": flags,
             "score": score,
             "confidence": conf,
             "snapshot": snap,

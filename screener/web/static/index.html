@@ -1326,11 +1326,16 @@ function renderCompounders(candidates) {
     el.innerHTML = '<div class="empty">No symbol has passed every quality-durability gate, or the screen has not been run yet.</div>';
     return;
   }
-  let h = '<table><tr><th>Stock</th><th title="0-100, higher = more consistent ROE and cleaner growth">Durability score</th><th>Price</th><th>Tranche plan</th><th>Why</th></tr>';
+  let h = '<table><tr><th>Stock</th><th>Match</th><th title="0-100, higher = more consistent ROE and cleaner growth">Durability score</th><th>Price</th><th>Tranche plan</th><th>Why</th></tr>';
   candidates.forEach(c => {
     const t = c.trade_plan;
+    const missed = c.missed_gates || [];
+    const badge = missed.length
+      ? `<span class="badge" style="color:var(--amber)" title="did NOT clear: ${missed.join('; ').replace(/"/g,'')}">⚠ near-miss (${missed.length})</span><br><span class="reasons">${missed.join(' · ')}</span>`
+      : `<span class="badge" style="color:var(--green,#3ba55d)">✓ full match</span>`;
     h += `<tr>
       <td><b>${c.symbol}</b><br><span class="reasons">${c.name||''}</span></td>
+      <td>${badge}</td>
       <td>${c.durability_score}</td>
       <td>₹${fmt(t.current_price)}<br><span class="reasons">as of ${t.as_of}</span></td>
       <td class="reasons">${(t.tranche_plan||[]).map(tp => `${tp.label}: ${tp.level!=null?'₹'+fmt(tp.level):'n/a'}`).join('<br>')}</td>

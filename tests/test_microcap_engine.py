@@ -68,6 +68,17 @@ class MicrocapStubProvider(MarketDataProvider):
         return None
 
 
+@pytest.fixture(autouse=True)
+def _offline_screener_marketcap(monkeypatch):
+    """Keep the screener.in market-cap source offline by default: return None
+    so the engine falls back to `provider.get_fundamentals`'s market_cap.
+    Tests that exercise the screener source / broad-universe gate override
+    this patch themselves."""
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: None
+    )
+
+
 @pytest.fixture
 def mcfg():
     return load_config(
@@ -82,8 +93,11 @@ _REPORT_KEYS = (
     "as_of",
     "regime",
     "index_rs",
+    "universe_source",
+    "micro_prefilter",
     "universe_size",
     "tradable",
+    "liquidity_pruned",
     "excluded_other_tier_count",
     "micro",
     "small",
@@ -114,7 +128,9 @@ def test_tradability_rejection_recorded_with_stage_name(mcfg):
     # symbol is excluded specifically at the tradability gate, not data
     # quality or staleness.
     thin = make_downtrend()
-    thin[["open", "high", "low", "close"]] = thin[["open", "high", "low", "close"]] * 0.001
+    thin[["open", "high", "low", "close"]] = (
+        thin[["open", "high", "low", "close"]] * 0.001
+    )
     provider.data["ADVENZYMES"] = thin
 
     report = screen_microcaps(provider, mcfg, symbols=SYMS)
@@ -159,7 +175,9 @@ def test_result_entries_have_call_and_size_fields(mcfg):
         assert "call" in r and r["call"]
         assert "call_headline" in r and r["call_headline"]
         assert "cap_tier" in r
-        assert "lenses" in r and len(r["lenses"]) == 13  # 12 lenses, liquidity split by horizon
+        assert (
+            "lenses" in r and len(r["lenses"]) == 13
+        )  # 12 lenses, liquidity split by horizon
         assert "short_score" in r and "long_score" in r
         assert "missing" in r
         # size is either None (no buy-side call / no derivable stop) or a
@@ -172,9 +190,7 @@ def test_members_priced_above_ceiling_land_in_small_not_micro(mcfg):
     # micro_cap_max_crore (1000) but under small_cap_max_crore (20000) --
     # so every one of them gets relabeled "small" by classify_cap_tier and
     # the run's "micro" list comes back empty while "small" fills up.
-    provider = MicrocapStubProvider(
-        market_caps={sym: 8000 * 1e7 for sym in SYMS}
-    )
+    provider = MicrocapStubProvider(market_caps={sym: 8000 * 1e7 for sym in SYMS})
     report = screen_microcaps(provider, mcfg, symbols=SYMS)
     assert report["micro"]["shortlisted"] == 0
     assert report["micro"]["results"] == []
@@ -200,3 +216,109 @@ def test_mixed_tiers_populate_both_lists_independently(mcfg):
     assert micro_syms.isdisjoint(small_syms)
     assert micro_syms <= set(SYMS[3:])
     assert small_syms <= set(SYMS[:3])
+
+
+# --- market-cap source wiring (screener.in preferred over yfinance) ---------
+
+
+def test_screener_market_cap_overrides_yfinance(mcfg, monkeypatch):
+    # yfinance says Rs 500 Cr (micro) for every symbol, but screener.in says
+    # Rs 8,000 Cr (small). The screener source must win: all relabeled "small".
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: 8000.0
+    )
+    report = screen_microcaps(MicrocapStubProvider(), mcfg, symbols=SYMS)
+    assert report["micro"]["shortlisted"] == 0
+    assert report["small"]["shortlisted"] == 3
+    for r in report["small"]["results"]:
+        assert r["cap_tier"]["basis"] == "market_cap_relabel"
+        assert round(r["cap_tier"]["market_cap_crore"]) == 8000
+
+
+def test_screener_confirms_member_micro_when_yfinance_none(mcfg, monkeypatch):
+    # yfinance has no market cap at all -> without screener.in the tier would
+    # be "index_membership_unconfirmed". screener.in supplies a genuine micro
+    # cap (Rs 400 Cr), so the index label is CONFIRMED (agrees True).
+    provider = MicrocapStubProvider()
+    monkeypatch.setattr(provider, "get_fundamentals", lambda sym: {"market_cap": None})
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: 400.0
+    )
+    report = screen_microcaps(provider, mcfg, symbols=SYMS)
+    assert report["micro"]["shortlisted"] == 3
+    for r in report["micro"]["results"]:
+        assert r["cap_tier"]["basis"] == "index_membership"
+        assert r["cap_tier"]["agrees"] is True
+        assert round(r["cap_tier"]["market_cap_crore"]) == 400
+
+
+def test_both_sources_none_falls_back_to_unconfirmed(mcfg, monkeypatch):
+    # Neither source has a market cap -> the old failure mode: tier from index
+    # membership alone, marked unconfirmed. (autouse fixture already patches
+    # get_market_cap_crore -> None.)
+    provider = MicrocapStubProvider()
+    monkeypatch.setattr(provider, "get_fundamentals", lambda sym: {"market_cap": None})
+    report = screen_microcaps(provider, mcfg, symbols=SYMS)
+    for r in report["micro"]["results"]:
+        assert r["cap_tier"]["basis"] == "index_membership_unconfirmed"
+
+
+# --- broad-listed universe + micro-cap pre-gate (part a) --------------------
+
+
+def _broad_candidates():
+    import pandas as pd
+
+    return pd.DataFrame({"symbol": SYMS, "name": SYMS, "industry": [None] * len(SYMS)})
+
+
+def test_broad_universe_gated_to_true_micros(mcfg, monkeypatch):
+    # Broad source, no explicit symbols -> the pre-gate runs. Half the pool is
+    # priced as true micro (Rs 400 Cr), half as small (Rs 5,000 Cr); only the
+    # micros survive into the scanned universe.
+    assert mcfg.microcap.universe_source == "broad_listed"  # config default
+    monkeypatch.setattr(
+        "screener.microcap.engine.load_broad_listed_universe",
+        lambda refresh: _broad_candidates(),
+    )
+    caps = {s: 400.0 for s in SYMS[:3]}
+    caps.update({s: 5000.0 for s in SYMS[3:]})
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: caps.get(sym)
+    )
+    report = screen_microcaps(MicrocapStubProvider(), mcfg, symbols=None)
+    assert report["universe_source"] == "broad_listed"
+    ps = report["micro_prefilter"]
+    assert ps is not None
+    assert ps["candidates"] == len(SYMS)
+    assert ps["kept"] == 3
+    assert ps["screener_rejected"] == 3
+    assert report["universe_size"] == 3
+
+
+def test_broad_prefilter_drops_names_without_yfinance_marketcap(mcfg, monkeypatch):
+    # No yfinance marketCap -> dropped in the cheap first pass (not confirmed).
+    monkeypatch.setattr(
+        "screener.microcap.engine.load_broad_listed_universe",
+        lambda refresh: _broad_candidates(),
+    )
+    provider = MicrocapStubProvider()
+    monkeypatch.setattr(provider, "get_fundamentals", lambda sym: {"market_cap": None})
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: 400.0
+    )
+    report = screen_microcaps(provider, mcfg, symbols=None)
+    ps = report["micro_prefilter"]
+    assert ps["no_yf_marketcap"] == len(SYMS)
+    assert ps["kept"] == 0
+    assert report["universe_size"] == 0
+
+
+def test_explicit_symbols_skip_prefilter(mcfg, monkeypatch):
+    # Explicit symbols bypass the gate entirely (caller chose them).
+    monkeypatch.setattr(
+        "screener.microcap.engine.get_market_cap_crore", lambda sym: 400.0
+    )
+    report = screen_microcaps(MicrocapStubProvider(), mcfg, symbols=SYMS[:2])
+    assert report["micro_prefilter"] is None
+    assert report["universe_size"] == 2

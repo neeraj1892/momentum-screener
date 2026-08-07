@@ -561,7 +561,10 @@ microcap:                        # `screener microcaps` dual-horizon screen (pla
                                   # run_scan (see plans/12-microcap-dual-horizon-lenses.md
                                   # §0.1). Ships NOT CALIBRATED like reco_analyzer.decision.
   enabled: true
-  universe_source: "niftymicrocap250"   # see screener/data/universe.py::load_microcap_constituents
+  universe_source: "broad_listed"   # "broad_listed" (full NSE listed EQ ~2400, gated to true
+                                  # micro-caps by real market cap) or "niftymicrocap250" (legacy
+                                  # curated list — turned out to be all small-caps). See
+                                  # screener/data/universe.py + microcap/engine.py::_micro_prefilter
   calibrated: false              # DECLARED JUDGMENT, NOT BACKTESTED — see decision.calibrated
                                   # above for the convention this copies.
   # Cap-tier ceiling: a hard filter, not just a fallback. NSE's Microcap 250

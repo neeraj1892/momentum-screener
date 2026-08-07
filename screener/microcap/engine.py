@@ -33,8 +33,77 @@ this module only declares the candidates.
 
 from __future__ import annotations
 
-from ..data.universe import load_microcap_constituents
+from ..data.marketcap_scraper import get_market_cap_crore
+from ..data.universe import load_broad_listed_universe, load_microcap_constituents
 from ..sector_intelligence import WINDOWS as _INDEX_RS_WINDOWS
+
+
+def _module_safe(fn, *args, **kwargs):
+    """Never-fatal call wrapper (module-level twin of screen_microcaps's local
+    `_safe`) — one symbol's fetch/parse failure returns None, never raises."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        return None
+
+
+def _resolve_market_cap(provider, sym: str, fund: dict | None = None) -> float | None:
+    """Market cap in raw INR (yfinance's unit, so `classify_cap_tier`'s /1e7
+    contract is unchanged): screener.in (cached, reliable — Rs crore * 1e7)
+    preferred, yfinance's frequently-None `marketCap` as the fallback. None
+    when neither source has it."""
+    sc = _module_safe(get_market_cap_crore, sym)
+    if sc is not None:
+        return sc * 1e7
+    if fund is None:
+        fund = _module_safe(provider.get_fundamentals, sym) or {}
+    return fund.get("market_cap")
+
+
+def _micro_prefilter(provider, cfg, candidates):
+    """Gate a broad listed universe (~2400) down to true micro-caps BEFORE the
+    OHLCV fetch loop, so we never fetch prices for the whole exchange.
+
+    Two-stage, polite: yfinance `marketCap` (cached 48h) is the cheap first
+    pass — a name priced above 1.5x the ceiling is dropped outright; the rest
+    are CONFIRMED with the cached screener.in market cap. Kept only if the
+    confirmed market cap is <= `micro_cap_max_crore`. Never fatal per symbol.
+
+    Returns (universe_df, stats)."""
+    micro_max = float(cfg.microcap.micro_cap_max_crore)
+    buffer = micro_max * 1.5  # headroom for yfinance staleness/imprecision
+    stats = {
+        "candidates": int(len(candidates)),
+        "no_yf_marketcap": 0,
+        "yf_rejected_large": 0,
+        "screener_rejected": 0,
+        "kept": 0,
+    }
+    kept_syms: list[str] = []
+    for row in candidates.itertuples(index=False):
+        sym = row.symbol
+        fund = _module_safe(provider.get_fundamentals, sym) or {}
+        yf = fund.get("market_cap")
+        yf_crore = yf / 1e7 if yf else None
+        if yf_crore is None:
+            # ponytail: drop names with no yfinance marketCap rather than
+            # screener-confirming all ~2400 (impolite/slow). Upgrade path:
+            # a bhavcopy-derived full-universe market cap if one appears.
+            stats["no_yf_marketcap"] += 1
+            continue
+        if yf_crore > buffer:
+            stats["yf_rejected_large"] += 1
+            continue
+        sc = _module_safe(get_market_cap_crore, sym)
+        confirmed = sc if sc is not None else yf_crore
+        if confirmed <= micro_max:
+            kept_syms.append(sym)
+            stats["kept"] += 1
+        else:
+            stats["screener_rejected"] += 1
+    universe = candidates[candidates["symbol"].isin(kept_syms)].reset_index(drop=True)
+    return universe, stats
+
 
 # Candidate Yahoo tickers for the Nifty Microcap 250 index's own price
 # series (for index-vs-benchmark RS, Phase 2's `lens_index_performance`).
@@ -322,10 +391,30 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
     # themselves offline).
     refresh = bool(cfg.universe.refresh_constituents)
 
-    universe = load_microcap_constituents(refresh=refresh)
+    # Universe source (reversible via `microcap.universe_source`): the Nifty
+    # Microcap 250 turned out to be all small-caps by real market cap, so the
+    # default is now the BROAD current NSE listed EQ universe (~2400),
+    # gated to true micro-caps below. `niftymicrocap250` keeps the old
+    # curated-list behaviour for a like-for-like comparison.
+    source = str(getattr(mc, "universe_source", "broad_listed"))
+    if source == "broad_listed":
+        candidates = load_broad_listed_universe(refresh=refresh)
+    else:
+        candidates = load_microcap_constituents(refresh=refresh)
     if symbols:
         wanted = {s.upper() for s in symbols}
-        universe = universe[universe["symbol"].isin(wanted)]
+        candidates = candidates[candidates["symbol"].isin(wanted)].reset_index(
+            drop=True
+        )
+
+    # Gate the broad pool to true micro-caps (real market cap <= ceiling)
+    # before fetching any prices. Skipped for explicit `symbols` (caller
+    # chose them) and for the already-curated niftymicrocap250 source.
+    prefilter_stats = None
+    if source == "broad_listed" and not symbols:
+        universe, prefilter_stats = _micro_prefilter(provider, cfg, candidates)
+    else:
+        universe = candidates
 
     benchmark = provider.get_benchmark_ohlcv(int(mc.lookback_days))
     as_of = benchmark.index[-1]
@@ -392,7 +481,12 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
             cfg,
         )
         fund = _safe(provider.get_fundamentals, sym) or {}
-        cap_tier = classify_cap_tier(sym, fund.get("market_cap"), membership, cfg)
+        # Prefer screener.in's reliable market cap over yfinance's frequently-
+        # None marketCap so classify_cap_tier can enforce the micro ceiling
+        # (both cached, so this re-resolve after the pre-gate is cheap).
+        cap_tier = classify_cap_tier(
+            sym, _resolve_market_cap(provider, sym, fund), membership, cfg
+        )
         # Cheap (no network) technical+fundamental proxy, reused both to
         # rank the shortlist and, for shortlisted symbols, as
         # `lens_technicals`'s inputs -- not the real short_term_composite
@@ -664,12 +758,25 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
     micro_results = [_score_symbol(s) for s in micro_shortlisted]
     small_results = [_score_symbol(s) for s in small_shortlisted]
 
+    liquidity_pruned = sum(
+        1 for r in rejected if any("ADTV" in reason for reason in r["reasons"])
+    )
+
     return {
         "as_of": str(as_of.date()),
         "regime": regime,
         "index_rs": index_rs,
+        "universe_source": source,
+        # Broad-universe micro-cap gate stats (None for niftymicrocap250 or an
+        # explicit-symbols run): how the ~2400 listed names were narrowed to
+        # true micro-caps. `universe_size` below is the gated count.
+        "micro_prefilter": prefilter_stats,
         "universe_size": len(universe),
         "tradable": len(survivors),
+        # How many micro-cap candidates the (deliberately low) liquidity floor
+        # pruned -- micro-caps are legitimately illiquid, so this is surfaced,
+        # not hidden.
+        "liquidity_pruned": liquidity_pruned,
         # `excluded_other_tier_count`: survivors whose (market-cap-enforced)
         # tier came out None or "mid_or_larger" -- neither a true micro-cap
         # nor a relabeled small-cap, so they appear in neither list below

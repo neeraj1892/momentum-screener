@@ -992,20 +992,25 @@ def cmd_compounders(args) -> int:
     candidates = screen_compounders(
         provider, cfg, symbols=args.symbols, years=float(args.years)
     )
-    # cli.py's own ranking stays alphabetical -- deliberately NOT sorted by
-    # durability_score, per plan 11 review remediation step 7's split: the
-    # dashboard panel gets the real ranked sort, this CLI's output shape is
-    # unchanged (out of scope here per the no-CLI-changes constraint).
-    candidates.sort(key=lambda c: c["symbol"])
+    # Full matches first, then by durability_score, so the names that clear
+    # every gate surface above the flagged near-misses (which are kept and
+    # shown, not dropped -- free fundamental data is too thin to hard-gate on).
+    candidates.sort(key=lambda c: (bool(c.get("missed_gates")), -c["durability_score"]))
+    full = sum(1 for c in candidates if not c.get("missed_gates"))
 
     bar = "=" * 70
     print(
-        f"\n{bar}\nCompounders screen — {len(candidates)} qualifying symbol(s)\n"
+        f"\n{bar}\nCompounders screen — {len(candidates)} ranked "
+        f"({full} full match, {len(candidates) - full} flagged near-miss)\n"
         f"(heuristic screen, not backtested advice — see plan 11 step 28)\n{bar}"
     )
     for c in candidates:
         plan = c["trade_plan"]
-        print(f"\n{c['symbol']} — {c.get('name', '')}  [{c['industry']}]")
+        missed = c.get("missed_gates") or []
+        tag = (
+            "  [FULL MATCH]" if not missed else f"  [NEAR-MISS: {len(missed)} gate(s)]"
+        )
+        print(f"\n{c['symbol']} — {c.get('name', '')}  [{c['industry']}]{tag}")
         print(f"  Current price Rs {plan['current_price']} (as of {plan['as_of']})")
         print("  Tranche plan:")
         for t in plan["tranche_plan"]:
@@ -1014,8 +1019,12 @@ def cmd_compounders(args) -> int:
         print("  Why selected:")
         for r in c["explanation"]["why_selected"]:
             print(f"    - {r}")
+        if missed:
+            print("  Missed / caveats (did NOT clear these):")
+            for m in missed:
+                print(f"    ! {m}")
     if not candidates:
-        print("No symbol passed every quality-durability gate today.")
+        print("No symbol reached the compounders shortlist today.")
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(candidates, fh, indent=2, default=str)

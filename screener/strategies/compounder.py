@@ -12,6 +12,7 @@ being the red flag it would be for a swing trade. This is a SCREEN, not a
 scored/ranked scan strategy (`horizon = "multi-year"`, no numeric target);
 see `screener/cli.py::cmd_compounders`.
 """
+
 from __future__ import annotations
 
 from .base import Strategy, register
@@ -29,16 +30,23 @@ def _roe_series(financials: dict, years: list[str]) -> dict[str, float]:
 
 
 def quality_durability_score(financials: dict | None, cfg) -> dict | None:
-    """Returns {"passed": bool, "reasons": [...], ...metrics} or None if
-    fewer than 3 years of annual financials are available — too thin to
-    judge multi-year durability at all."""
+    """Returns {"passed": bool, "reasons": [...], "missed_gates": [...],
+    ...metrics} or None if fewer than 2 years of annual financials are
+    available — below that there is nothing to judge or rank on at all.
+
+    Never hard-rejects on a failed durability gate: `passed` stays for
+    callers that want the strict verdict, but every failed gate (and every
+    thin-data caveat) is also recorded in `missed_gates` so a near-miss can
+    be ranked and shown with exactly what it missed, rather than silently
+    dropped. Free fundamental data is thin, so a "reject" is usually a
+    data gap, not a bad business."""
     fc = cfg.compounders if cfg.get("compounders") else None
     roe_min = float(fc.roe_min) if fc else 0.15
     roe_years_min = int(fc.roe_years_min) if fc else 3
     roe_max_std = float(fc.roe_max_std) if fc else 0.08
 
     years = (financials or {}).get("years") or []
-    if len(years) < 3:
+    if len(years) < 2:
         return None
     years = years[:4]  # most recent first
 
@@ -49,7 +57,9 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
     # years available, not an estimate of a larger population.
     if len(roe_values) >= 2:
         mean_roe = sum(roe_values) / len(roe_values)
-        roe_std = (sum((v - mean_roe) ** 2 for v in roe_values) / len(roe_values)) ** 0.5
+        roe_std = (
+            sum((v - mean_roe) ** 2 for v in roe_values) / len(roe_values)
+        ) ** 0.5
     else:
         roe_std = None
 
@@ -70,8 +80,7 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
     # remediation step 24a). `equity.get(y)` stays a truthy check: zero
     # equity is a divide-by-zero, not a meaningful debt-free reading.
     de_series = [
-        debt[y] / equity[y] for y in years
-        if debt.get(y) is not None and equity.get(y)
+        debt[y] / equity[y] for y in years if debt.get(y) is not None and equity.get(y)
     ]
     # de_series is most-recent-first (years is descending); flat-or-falling
     # means the most recent reading isn't meaningfully above the oldest one.
@@ -79,48 +88,74 @@ def quality_durability_score(financials: dict | None, cfg) -> dict | None:
     de_flat_or_falling = not de_unknown and de_series[0] <= de_series[-1] * 1.05
 
     reasons: list[str] = []
+    missed_gates: list[str] = []
     passed = True
 
-    if roe_years_ok < roe_years_min:
+    # Evaluate the ROE-consistency rule over the years actually AVAILABLE:
+    # with only 2 years of data, requiring ">=3 of 4" is unmeetable and would
+    # auto-fail on thinness, not on quality. Cap the requirement at the number
+    # of years present and flag the thinness instead.
+    n = len(years)
+    if n < roe_years_min:
+        missed_gates.append(
+            f"ROE only {n} yrs available (rule assumes {roe_years_min} of 4)"
+        )
+    roe_years_required = min(roe_years_min, n)
+    if roe_years_ok < roe_years_required:
         passed = False
-        reasons.append(f"ROE >={roe_min*100:.0f}% in only {roe_years_ok}/{len(years)} years")
+        msg = f"ROE >={roe_min*100:.0f}% in only {roe_years_ok}/{n} years"
+        reasons.append(msg)
+        missed_gates.append(msg)
     else:
-        reasons.append(f"ROE >={roe_min*100:.0f}% in {roe_years_ok}/{len(years)} years")
+        reasons.append(f"ROE >={roe_min*100:.0f}% in {roe_years_ok}/{n} years")
 
     if roe_std is None or roe_std > roe_max_std:
         passed = False
-        reasons.append("ROE too volatile year to year for a durable compounder")
+        msg = "ROE too volatile year to year for a durable compounder"
+        reasons.append(msg)
+        missed_gates.append(msg)
     else:
         reasons.append(f"ROE consistent (std {roe_std*100:.1f} pts)")
 
     if rev_cagr is None or rev_cagr <= 0:
         passed = False
-        reasons.append("revenue CAGR not positive")
+        msg = "revenue CAGR not positive"
+        reasons.append(msg)
+        missed_gates.append(msg)
     else:
         reasons.append(f"revenue CAGR {rev_cagr*100:+.1f}%/yr")
 
     if profit_cagr is None or profit_cagr <= 0 or not no_collapse_year:
         passed = False
-        reasons.append("profit growth not clean (a collapse year, or negative CAGR)")
+        msg = "profit growth not clean (a collapse year, or negative CAGR)"
+        reasons.append(msg)
+        missed_gates.append(msg)
     else:
         reasons.append(f"profit CAGR {profit_cagr*100:+.1f}%/yr, no collapse year")
 
     if de_unknown:
         passed = False
-        reasons.append("debt/equity unknown — fewer than 2 usable years of debt/equity data")
+        msg = "debt/equity unknown — fewer than 2 usable years of debt/equity data"
+        reasons.append(msg)
+        missed_gates.append(msg)
     elif not de_flat_or_falling:
         passed = False
-        reasons.append("debt/equity rising")
+        msg = "debt/equity rising"
+        reasons.append(msg)
+        missed_gates.append(msg)
     else:
         reasons.append("debt/equity flat or falling")
 
     return {
         "passed": passed,
         "reasons": reasons,
+        "missed_gates": missed_gates,
         "roe_years_ok": roe_years_ok,
         "roe_std": round(roe_std, 4) if roe_std is not None else None,
         "revenue_cagr_pct": round(rev_cagr * 100, 1) if rev_cagr is not None else None,
-        "profit_cagr_pct": round(profit_cagr * 100, 1) if profit_cagr is not None else None,
+        "profit_cagr_pct": (
+            round(profit_cagr * 100, 1) if profit_cagr is not None else None
+        ),
     }
 
 
@@ -168,7 +203,10 @@ def screen_compounders(
             continue
 
     sector_rs = compute_sector_rs(
-        histories, {s: meta[s][1] for s in histories}, benchmark, int(cfg.sector.rs_period)
+        histories,
+        {s: meta[s][1] for s in histories},
+        benchmark,
+        int(cfg.sector.rs_period),
     )
     from ..shareholding import load_shareholding
 
@@ -210,14 +248,20 @@ def screen_compounders(
                 long_df = provider.get_ohlcv(sym, long_days)
                 snap = compute_snapshot(histories[sym], benchmark, cfg)
                 result = analyze_narrative(
-                    sym, histories[sym], benchmark, snap, cfg,
-                    long_df=long_df, long_benchmark=long_benchmark,
+                    sym,
+                    histories[sym],
+                    benchmark,
+                    snap,
+                    cfg,
+                    long_df=long_df,
+                    long_benchmark=long_benchmark,
                 )
             except Exception:
                 continue
             weekly_stage = (
                 (result.timeframe_views.get("weekly") or {}).get("stage")
-                if result else None
+                if result
+                else None
             )
             if weekly_stage == 2:
                 c["weekly_stage_verified"] = True
@@ -229,7 +273,9 @@ def screen_compounders(
     return candidates
 
 
-def ocf_pat_check(fundamentals_raw: dict, financials: dict, cfg) -> tuple[bool, float | None]:
+def ocf_pat_check(
+    fundamentals_raw: dict, financials: dict, cfg
+) -> tuple[bool, float | None]:
     """Operating cash flow / profit-after-tax — cash-quality-of-earnings.
     `operating_cash_flow` is yfinance's single latest (TTM-ish) figure
     (`get_fundamentals`); PAT is the most recent annual net income from
@@ -252,8 +298,15 @@ class CompounderStrategy(Strategy):
     label = "Quality Compounder (multi-year screen)"
     horizon = "multi-year"
     required_features = frozenset(
-        {"price_history", "snapshot", "stage", "narrative", "fundamental_quality",
-         "annual_financials", "sector_strength"}
+        {
+            "price_history",
+            "snapshot",
+            "stage",
+            "narrative",
+            "fundamental_quality",
+            "annual_financials",
+            "sector_strength",
+        }
     )
     # Long-horizon by design: a genuine compounder is held across every
     # regime, not switched off in a correction — this screen doesn't gate
@@ -305,20 +358,31 @@ class CompounderStrategy(Strategy):
         if sub_stage not in ("2A", "2B"):
             return None
 
+        # Durability gates never hard-reject: a candidate is kept and RANKED
+        # even when it misses a gate, with `missed_gates` naming exactly what
+        # it missed, so a near-miss on thin free data is shown flagged rather
+        # than silently dropped. Only < 2 years of annual data (quality is
+        # None) drops a name — below that there is nothing to rank on.
         financials = features.get("annual_financials")
         quality = quality_durability_score(financials, self.cfg)
-        if quality is None or not quality["passed"]:
+        if quality is None:
             return None
+        missed_gates = list(quality["missed_gates"])
 
         ocf_ok, ocf_ratio = ocf_pat_check(
             features.get("fundamentals_raw") or {}, financials, self.cfg
         )
+        ocf_thresh = float(fc.ocf_pat_min) if fc else 0.7
         if not ocf_ok:
-            return None
+            missed_gates.append(
+                "no cash-flow data"
+                if ocf_ratio is None
+                else f"OCF/PAT {ocf_ratio} < {ocf_thresh}"
+            )
 
         sector_rs = features.get("sector_strength")
         if sector_rs is not None and sector_rs <= 0:
-            return None
+            missed_gates.append(f"sector RS {sector_rs:+.1f}% (not outperforming)")
 
         narrative = features.get("narrative")
         conf_levels = narrative.confirmation_levels if narrative else {}
@@ -338,23 +402,30 @@ class CompounderStrategy(Strategy):
             "stop_loss": None,
             "target": None,
             "tranche_plan": [
-                {"label": "initial entry", "level": current_price,
-                 "note": "enter now at market"},
-                {"label": "add on 150-MA pullback",
-                 "level": round(pullback_level, 2) if pullback_level else None,
-                 "note": "add if price pulls back to the rising 150-day MA"},
-                {"label": "add on 52-week-high breakout",
-                 "level": round(breakout_level, 2) if breakout_level else None,
-                 "note": "add on a sustained breakout above the 52-week high, "
-                         "on rising volume"},
+                {
+                    "label": "initial entry",
+                    "level": current_price,
+                    "note": "enter now at market",
+                },
+                {
+                    "label": "add on 150-MA pullback",
+                    "level": round(pullback_level, 2) if pullback_level else None,
+                    "note": "add if price pulls back to the rising 150-day MA",
+                },
+                {
+                    "label": "add on 52-week-high breakout",
+                    "level": round(breakout_level, 2) if breakout_level else None,
+                    "note": "add on a sustained breakout above the 52-week high, "
+                    "on rising volume",
+                },
             ],
         }
 
-        why = list(quality["reasons"]) + [
-            f"OCF/PAT {ocf_ratio}",
-            f"stage {sub_stage} ({stage_info.get('maturity_label')})",
-        ]
-        if sector_rs is not None:
+        why = list(quality["reasons"])
+        if ocf_ok:
+            why.append(f"OCF/PAT {ocf_ratio}")
+        why.append(f"stage {sub_stage} ({stage_info.get('maturity_label')})")
+        if sector_rs is not None and sector_rs > 0:
             why.append(f"sector relative strength {sector_rs:+.1f}%")
         risks = [
             "quality metrics are trailing/historical, not forward-looking",
@@ -371,8 +442,11 @@ class CompounderStrategy(Strategy):
             "horizon": self.horizon,
             "trade_plan": trade_plan,
             "quality": quality,
+            "full_match": not missed_gates,
+            "missed_gates": missed_gates,
             "explanation": {
                 "why_selected": why,
+                "missed_gates": missed_gates,
                 "possible_risks": risks,
                 "invalidation_level": None,
             },
