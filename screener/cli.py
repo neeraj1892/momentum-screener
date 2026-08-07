@@ -1441,6 +1441,138 @@ def cmd_reconcile(args) -> int:
     return 0
 
 
+def _mf_provider(cfg, refresh: bool = False):
+    from .data.amfi_provider import AMFIProvider
+
+    ttl = 0.0 if refresh else float(cfg.data.cache_ttl_hours)
+    return AMFIProvider(cache_dir=cfg.data.cache_dir, cache_ttl_hours=ttl)
+
+
+def _print_funds_table(rows, screen, total) -> None:
+    if not rows:
+        print("  (no funds match these filters)")
+        return
+    label_key, score_key = f"{screen}_label", f"{screen}_score"
+    print(
+        f"\n{'#':>2}  {'Rating':<10} {'Scheme':<44} {'3m%':>6} {'1y%':>6} "
+        f"{'3yCAGR':>7} {'5yCAGR':>7} {'MDD%':>6} {'Sortino':>7}"
+    )
+    for i, r in enumerate(rows, 1):
+        print(
+            f"{i:>2}  {str(r.get(label_key)):<10} {str(r['scheme_name'])[:44]:<44} "
+            f"{_f(r.get('ret_3m_pct')):>6} {_f(r.get('ret_1y_pct')):>6} "
+            f"{_f(r.get('cagr_3y_pct')):>7} {_f(r.get('cagr_5y_pct')):>7} "
+            f"{_f(r.get('max_drawdown_pct')):>6} {_f(r.get('sortino')):>7}"
+        )
+    print(f"\n  {len(rows)} shown / {total} match")
+
+
+def _f(v):
+    return "-" if v is None else f"{v:g}"
+
+
+def cmd_funds(args) -> int:
+    """Mutual-fund screener mirroring the three web screens. `--screen sector`
+    prints the sector leaderboard, then top funds within leading sectors."""
+    cfg = load_config(args.config)
+    from .mf import screen as mfs
+
+    provider = _mf_provider(cfg, refresh=args.refresh)
+    print(
+        f"Evaluating Direct-Growth equity funds (screen={args.screen}, max {args.max_funds})..."
+    )
+    ev = mfs.evaluate_universe(
+        provider, screen=args.screen, max_funds=args.max_funds, refresh=args.refresh
+    )
+    rows = ev["rows"]
+    if ev["capped"]:
+        print(
+            f"  universe {ev['n_universe']} funds capped to {args.max_funds} "
+            "(raise --max-funds to widen)"
+        )
+    print(f"  evaluated {ev['n_evaluated']} funds with NAV history")
+
+    if args.screen == "sector":
+        board = mfs.sector_leaderboard(rows, lookback=args.lookback)
+        if args.outperforming_only:
+            board = [b for b in board if b["rel_strength"] > 0]
+        if args.accelerating_only:
+            board = [b for b in board if b["accelerating"]]
+        board = board[: args.top_sectors]
+        print(f"\nSector leaderboard (lookback={args.lookback}):")
+        print(
+            f"  {'#':>2} {'Sector':<30} {'Mom%':>7} {'RelStr':>7} {'Accel':>6} {'#Funds':>6}"
+        )
+        for b in board:
+            print(
+                f"  {b['rank']:>2} {b['sector']:<30} {b['momentum']:>7g} "
+                f"{b['rel_strength']:>7g} {str(b['accelerating']):>6} {b['n_funds']:>6}"
+            )
+        for b in board:
+            in_sector = [r for r in rows if r.get("sector") == b["sector"]]
+            in_sector.sort(key=lambda r: r.get("short_score") or 0, reverse=True)
+            print(f"\n  Top funds in {b['sector']}:")
+            _print_funds_table(in_sector[: args.top], "short", len(in_sector))
+        return 0
+
+    md = None if args.max_drawdown is None else -abs(args.max_drawdown)
+    params = {
+        "category": args.category,
+        "fund_house": args.fund_house,
+        "q": args.q,
+        "min_track_record": args.min_age_years,
+        "min_3m_return": args.min_3m_return,
+        "min_6m_return": args.min_6m_return,
+        "uptrend_only": args.uptrend_only,
+        "max_volatility": args.max_volatility,
+        "min_drawdown": md,
+        "short_label": args.rating,
+        "long_label": args.rating,
+        "min_5y_cagr": args.min_5y_cagr,
+        "min_3y_cagr": args.min_3y_cagr,
+        "min_consistency": args.min_consistency,
+        "min_sortino": args.min_sortino,
+        "limit": args.top,
+    }
+    ranked, total = mfs.apply_filters(rows, args.screen, params)
+    _print_funds_table(ranked, args.screen, total)
+    if args.json:
+        with open(args.json, "w") as fh:
+            json.dump(ranked, fh, indent=2, default=str)
+        print(f"\nJSON written to {args.json}")
+    return 0
+
+
+def cmd_funds_backtest(args) -> int:
+    cfg = load_config(args.config)
+    from .mf import backtest as mfb
+    from .mf import screen as mfs
+
+    provider = _mf_provider(cfg, refresh=args.refresh)
+    uni = mfs.load_universe(provider, refresh=args.refresh, sectors_first=True)
+    if args.max_funds:
+        uni = uni.head(args.max_funds)
+    print(f"Loading NAV histories for {len(uni)} Direct-Growth equity funds...")
+    nav_by_code = mfs._fetch_navs(provider, uni["scheme_code"], refresh=args.refresh)
+    sector_by_code = dict(zip(uni["scheme_code"], uni["sector"]))
+    print(
+        f"Point-in-time backtest on {len(nav_by_code)} funds (this replays as-of ratings)..."
+    )
+    art = mfb.run_backtest(nav_by_code, sector_by_code, n_boot=args.n_boot)
+    path = mfb.save_backtest(art)
+    print(
+        f"\n{'rating':<8} {'mean_IC':>8} {'t_stat':>7} {'p_value':>8} {'n_dates':>7} "
+        f"{'leakIC':>7} {'fdr_sig':>7}"
+    )
+    for name, r in art["ratings"].items():
+        print(
+            f"{name:<8} {_f(r['mean_ic']):>8} {_f(r['t_stat']):>7} {_f(r['p_value']):>8} "
+            f"{r['n_dates']:>7} {_f(r['leakage_ic']):>7} {str(r['fdr_significant']):>7}"
+        )
+    print(f"\nWritten {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     p = argparse.ArgumentParser(
@@ -1647,6 +1779,67 @@ def main(argv: list[str] | None = None) -> int:
         "reconcile", help="forward-fill the bhavcopy + universe history stores"
     )
     rec.set_defaults(func=cmd_reconcile)
+
+    fn = sub.add_parser(
+        "funds", help="mutual-fund screener (short/long/sector screens)"
+    )
+    fn.add_argument("--screen", choices=["short", "long", "sector"], default="long")
+    fn.add_argument("--category", nargs="*", help="AMFI category filter")
+    fn.add_argument("--fund-house", nargs="*", dest="fund_house")
+    fn.add_argument(
+        "--rating", nargs="*", help="rating-bucket filter (screen's rating)"
+    )
+    fn.add_argument("--q", default=None, help="search scheme name")
+    fn.add_argument("--min-age-years", type=float, default=None, dest="min_age_years")
+    fn.add_argument("--min-3m-return", type=float, default=None, dest="min_3m_return")
+    fn.add_argument("--min-6m-return", type=float, default=None, dest="min_6m_return")
+    fn.add_argument("--min-3y-cagr", type=float, default=None, dest="min_3y_cagr")
+    fn.add_argument("--min-5y-cagr", type=float, default=None, dest="min_5y_cagr")
+    fn.add_argument(
+        "--min-consistency", type=float, default=None, dest="min_consistency"
+    )
+    fn.add_argument("--min-sortino", type=float, default=None, dest="min_sortino")
+    fn.add_argument(
+        "--max-drawdown",
+        type=float,
+        default=None,
+        dest="max_drawdown",
+        help="worst allowed drawdown, e.g. 40 for -40%%",
+    )
+    fn.add_argument("--max-volatility", type=float, default=None, dest="max_volatility")
+    fn.add_argument("--uptrend-only", action="store_true", dest="uptrend_only")
+    fn.add_argument(
+        "--lookback",
+        choices=["1m", "3m", "6m"],
+        default="3m",
+        help="sector-screen momentum lookback",
+    )
+    fn.add_argument("--top-sectors", type=int, default=5, dest="top_sectors")
+    fn.add_argument(
+        "--outperforming-only", action="store_true", dest="outperforming_only"
+    )
+    fn.add_argument(
+        "--accelerating-only", action="store_true", dest="accelerating_only"
+    )
+    fn.add_argument("--top", type=int, default=20)
+    fn.add_argument(
+        "--max-funds",
+        type=int,
+        default=250,
+        dest="max_funds",
+        help="cap universe size for responsiveness",
+    )
+    fn.add_argument("--refresh", action="store_true")
+    fn.add_argument("--json", help="write ranked list to JSON")
+    fn.set_defaults(func=cmd_funds)
+
+    fb = sub.add_parser(
+        "funds-backtest", help="validate the 3 fund ratings vs forward NAV return"
+    )
+    fb.add_argument("--max-funds", type=int, default=250, dest="max_funds")
+    fb.add_argument("--n-boot", type=int, default=500, dest="n_boot")
+    fb.add_argument("--refresh", action="store_true")
+    fb.set_defaults(func=cmd_funds_backtest)
 
     args = p.parse_args(argv)
     return args.func(args)

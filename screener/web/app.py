@@ -15,7 +15,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -1184,6 +1184,146 @@ def create_app(cfg: Config | None = None, provider_factory=None) -> FastAPI:
 
     app.state.start_scheduler = lambda: _start_scheduler(app, scheduler_loop)
     app.state.run_monitor_cycle = run_monitor_cycle  # exposed for tests
+    # ---- Mutual funds (three screens + one schema-driven filter engine) ----
+    # See plans/mutual-funds-page.md. Evaluation fetches one NAV history per
+    # fund, so the evaluated universe is cached in-process (disk-cached under
+    # the same 12h TTL) and shared across all funds API calls.
+    from ..data.amfi_provider import AMFIProvider
+    from ..mf import backtest as _mfbt
+    from ..mf import screen as _mfs
+
+    _MF_MAX = int(cfg.data.get("mf_max_funds", 300))
+    _funds_cache: dict = {}
+    _funds_lock = threading.Lock()
+
+    def _mf_prov(refresh: bool = False):
+        ttl = 0.0 if refresh else float(cfg.data.cache_ttl_hours)
+        return AMFIProvider(cache_dir=cfg.data.cache_dir, cache_ttl_hours=ttl)
+
+    def _funds_eval(screen: str, refresh: bool = False) -> dict:
+        # short/long share the full-equity evaluation; sector uses sectoral-only
+        bucket = "sector" if screen == "sector" else "full"
+        with _funds_lock:
+            if refresh or bucket not in _funds_cache:
+                _funds_cache[bucket] = _mfs.evaluate_universe(
+                    _mf_prov(refresh),
+                    screen=("sector" if bucket == "sector" else None),
+                    max_funds=_MF_MAX,
+                    refresh=refresh,
+                )
+            return _funds_cache[bucket]
+
+    def _mf_params(qp) -> dict:
+        def f(k):
+            v = qp.get(k)
+            return float(v) if v not in (None, "") else None
+
+        def csv(k):
+            v = qp.get(k)
+            return [x for x in v.split(",") if x] if v else None
+
+        return {
+            "q": qp.get("q"),
+            "sort": qp.get("sort"),
+            "category": csv("category"),
+            "fund_house": csv("fund_house"),
+            "short_label": csv("rating"),
+            "long_label": csv("rating"),
+            "sector": qp.get("sector"),
+            "min_track_record": f("min_track_record"),
+            "min_3m_return": f("min_3m_return"),
+            "min_6m_return": f("min_6m_return"),
+            "min_3y_cagr": f("min_3y_cagr"),
+            "min_5y_cagr": f("min_5y_cagr"),
+            "min_consistency": f("min_consistency"),
+            "min_sortino": f("min_sortino"),
+            "min_drawdown": f("min_drawdown"),
+            "max_volatility": f("max_volatility"),
+            "uptrend_only": qp.get("uptrend_only") in ("1", "true", "True"),
+            "limit": int(qp["limit"]) if qp.get("limit") else 100,
+        }
+
+    @app.get("/funds/short")
+    def funds_short_page():
+        return FileResponse(STATIC / "funds_short.html")
+
+    @app.get("/funds/long")
+    def funds_long_page():
+        return FileResponse(STATIC / "funds_long.html")
+
+    @app.get("/funds/sector")
+    def funds_sector_page():
+        return FileResponse(STATIC / "funds_sector.html")
+
+    @app.get("/funds.js")
+    def funds_js():
+        return FileResponse(STATIC / "funds.js", media_type="application/javascript")
+
+    @app.get("/api/funds/schema")
+    def api_funds_schema(screen: str = "long"):
+        ev = _funds_eval(screen)
+        return {
+            "screen": screen,
+            "filters": _mfs.filter_schema(screen, ev["rows"]),
+            "sort_default": _mfs.SCREEN_SORT.get(screen),
+            "n_universe": ev["n_universe"],
+            "n_evaluated": ev["n_evaluated"],
+            "capped": ev["capped"],
+        }
+
+    @app.get("/api/funds/sectors")
+    def api_funds_sectors(lookback: str = "3m"):
+        ev = _funds_eval("sector")
+        return {
+            "lookback": lookback,
+            "sectors": _mfs.sector_leaderboard(ev["rows"], lookback),
+        }
+
+    @app.get("/api/funds/backtest")
+    def api_funds_backtest():
+        art = _mfbt.load_backtest()
+        if art is None:
+            raise HTTPException(
+                404, "no mf_backtest.json — run `screener funds-backtest`"
+            )
+        return art
+
+    @app.get("/api/funds")
+    def api_funds(request: Request):
+        qp = request.query_params
+        screen = qp.get("screen", "long")
+        ev = _funds_eval(screen)
+        rows, total = _mfs.apply_filters(ev["rows"], screen, _mf_params(qp))
+        return {
+            "rows": rows,
+            "total": total,
+            "shown": len(rows),
+            "capped": ev["capped"],
+        }
+
+    # NOTE: declared last so literal /api/funds/{schema,sectors,backtest} win.
+    @app.get("/api/funds/{scheme_code}")
+    def api_funds_detail(scheme_code: int):
+        row = None
+        for screen in ("long", "sector"):
+            row = next(
+                (
+                    r
+                    for r in _funds_eval(screen)["rows"]
+                    if r["scheme_code"] == scheme_code
+                ),
+                None,
+            )
+            if row:
+                break
+        try:
+            nav = _mf_prov().get_nav_history(scheme_code)
+        except Exception as exc:
+            raise HTTPException(404, f"no NAV for {scheme_code}: {exc}")
+        weekly = nav.resample("W").last().dropna()
+        series = [[str(d.date()), round(float(v), 4)] for d, v in weekly.items()]
+        return {"scheme_code": scheme_code, "row": row, "nav": series}
+
     return app
 
 
