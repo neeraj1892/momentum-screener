@@ -61,8 +61,13 @@ def _bars(closes, volume):
 
     closes = np.array(closes, dtype=float)
     return pd.DataFrame(
-        {"open": closes, "high": closes * 1.001, "low": closes * 0.999,
-         "close": closes, "volume": volume},
+        {
+            "open": closes,
+            "high": closes * 1.001,
+            "low": closes * 0.999,
+            "close": closes,
+            "volume": volume,
+        },
         index=idx,
     )
 
@@ -95,7 +100,11 @@ def test_follow_through_day_detected_on_day4_of_a_rally_attempt():
     rest = np.linspace(day4, day4 * 1.05, 5)
     closes = np.concatenate([decline, [day1, day2, day3, day4], rest])
     volume = np.concatenate(
-        [np.full(20, 1_000_000.0), [900_000, 850_000, 950_000, 2_000_000], np.full(5, 1_000_000.0)]
+        [
+            np.full(20, 1_000_000.0),
+            [900_000, 850_000, 950_000, 2_000_000],
+            np.full(5, 1_000_000.0),
+        ]
     )
     df = _bars(closes, volume)
     r = follow_through_day(df)
@@ -210,7 +219,9 @@ def test_value_vetoes_fmcg_sector_pe_cap_matches_real_nse_industry_string(benchm
     from screener.sector_intelligence import SECTOR_INDEX_TICKERS
 
     cfg = load_config(overrides={"providers": {"nse": {"enabled": False}}})
-    assert "fast moving consumer goods" in SECTOR_INDEX_TICKERS  # sanity: real key exists elsewhere too
+    assert (
+        "fast moving consumer goods" in SECTOR_INDEX_TICKERS
+    )  # sanity: real key exists elsewhere too
 
     df = make_value_setup()
     snap = compute_snapshot(df, benchmark, cfg)
@@ -310,10 +321,18 @@ def test_scan_switches_to_value_mode_in_bear(scan_cfg):
         symbols=["RELIANCE", "WIPRO", "TCS", "INFY"],
     )
     assert res.regime["mode"] == "value"
-    syms = [c["symbol"] for c in res.candidates]
-    assert "TCS" in syms  # beaten-down quality found
-    assert all(c["mode"] == "value" for c in res.candidates)
-    assert "INFY" not in syms  # falling knife rejected
+    value_syms = [c["symbol"] for c in res.candidates if c["mode"] == "value"]
+    assert "TCS" in value_syms  # beaten-down quality found
+    # value mode picks are "value"; value_momentum runs every scan by design
+    # (its picks are the cheap-AND-trending hybrid, ranked in their own mode
+    # bucket) so those are the only other mode admissible here — momentum and
+    # the other tactical modes must not leak into a bear scan.
+    assert all(c["mode"] in ("value", "value_momentum") for c in res.candidates)
+    # the VALUE strategy rejects the falling knife. (value_momentum now scores
+    # every name and would surface INFY only as a penalised, flagged "not in
+    # an uptrend" weak match — and only because this 4-symbol universe is too
+    # small for the top-N to fill with genuine matches.)
+    assert "INFY" not in value_syms
 
 
 def test_scan_momentum_mode_in_bull(scan_cfg):

@@ -73,6 +73,17 @@ It ranks second (momentum, regime-favored) behind RELIANCE by score, ahead
 of TCS (value, higher raw score but not the favored mode). RELIANCE and
 TCS are both already-triggered (entry == close), so their trade plans and
 scores are unaffected — only WIPRO's numbers move.
+
+Updated 2026-08-07 (quality-screen surfacing change): value_momentum no
+longer HARD-rejects at its value/trend gates — free fundamental data is too
+thin to gate on, so it now scores every tradable name, ranks by match_quality
+(full/value-only/trend-only/weak) and flags what each missed. Consequence for
+this fixture: value_momentum evaluates TCS all the way through to the
+risk_reward gate (previously it stopped at trend_gate, a tuple already in the
+set), where TCS's momentum-shaped trade plan is rejected — adding the one new
+rejection ('TCS', 'risk_reward'). RELIANCE/WIPRO become value_momentum
+candidates rather than rejections (they clear tradability/risk/risk_reward),
+so no rejection tuples are removed.
 """
 
 import pytest
@@ -113,6 +124,8 @@ GOLDEN_REJECTIONS = {
     ("INFY", "value_veto"),
     ("RELIANCE", "value_veto"),
     ("WIPRO", "value_veto"),
+    ("TCS", "risk_reward"),  # value_momentum now evaluates TCS past its
+    # (former) trend-gate hard-reject; see 2026-08-07 docstring note.
 }
 GOLDEN_REGIME = ("bull", "Bull")
 

@@ -134,6 +134,13 @@ class ValueMomentumStrategy(Strategy):
             "grade": _grade(blended),
             "components": {"value": vscore["total"], "momentum": mscore["total"]},
             "weights": {"value": round(w, 2), "momentum": round(1 - w, 2)},
+            # weighted contribution of each leg to the blend (pre-penalty), so
+            # the shared report renderer (reporting/report.py, reco.html) has
+            # the factor_contributions/weights pair it renders for every pick.
+            "factor_contributions": {
+                "value": round(w * float(vscore["total"]), 1),
+                "momentum": round((1 - w) * float(mscore["total"]), 1),
+            },
             "match_quality": match_quality,
         }
 

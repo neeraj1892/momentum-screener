@@ -83,10 +83,34 @@ def test_quality_durability_score_debt_equity_unknown_below_two_years(cfg):
     assert any("debt/equity unknown" in r for r in q["reasons"])
 
 
-def test_quality_durability_score_none_with_thin_history(cfg):
-    thin = _good_financials(years=YEARS[:2])
-    assert quality_durability_score(thin, cfg) is None
+def test_quality_durability_score_none_below_two_years(cfg):
+    """Below 2 years there is nothing to rank on at all -> None. But None
+    financials also -> None."""
+    assert quality_durability_score(_good_financials(years=YEARS[:1]), cfg) is None
     assert quality_durability_score(None, cfg) is None
+
+
+def test_quality_durability_score_tolerates_two_years_and_flags_thinness(cfg):
+    """Two years of data must NOT auto-fail the ">=3 of 4" ROE rule; it is
+    evaluated over the available periods and the thinness is flagged, not
+    silently dropped (task: tolerate thin data)."""
+    q = quality_durability_score(_good_financials(years=YEARS[:2]), cfg)
+    assert q is not None
+    assert any("only 2 yrs available" in m for m in q["missed_gates"])
+    # ROE ok in both available years -> the reduced 2-of-2 requirement holds,
+    # so the ROE-count gate is NOT among the failures.
+    assert not any("ROE >=" in m and "only" in m for m in q["missed_gates"])
+
+
+def test_quality_durability_score_records_failures_in_missed_gates(cfg):
+    """A failed gate is recorded in missed_gates (not just reasons) so a
+    near-miss can be shown flagged rather than dropped."""
+    financials = _good_financials(
+        net_income=dict(zip(YEARS, [760.0, 2000.0, 560.0, 480.0]))  # volatile ROE
+    )
+    q = quality_durability_score(financials, cfg)
+    assert q["passed"] is False
+    assert any("volatile" in m for m in q["missed_gates"])
 
 
 def test_ocf_pat_check_pass_and_fail(cfg):
@@ -109,8 +133,13 @@ def _features(sub_stage="2A", rsi=95.0, beta=3.0) -> dict:
         "symbol": "AAA",
         "industry": "IT",
         "price_history": df,
-        "snapshot": {"close": close, "rsi": rsi, "beta": beta, "ext_above_ema50_pct": 60.0,
-                    "atr_pct": 9.0},
+        "snapshot": {
+            "close": close,
+            "rsi": rsi,
+            "beta": beta,
+            "ext_above_ema50_pct": 60.0,
+            "atr_pct": 9.0,
+        },
         "stage": {"sub_stage": sub_stage, "maturity_label": "Early Breakout"},
         "annual_financials": _good_financials(),
         "fundamentals_raw": {"operating_cash_flow": 650.0},
@@ -130,7 +159,11 @@ def test_compounder_strategy_produces_candidate_with_three_level_tranche_plan(cf
     levels = cand["trade_plan"]["tranche_plan"]
     assert len(levels) == 3
     labels = {t["label"] for t in levels}
-    assert labels == {"initial entry", "add on 150-MA pullback", "add on 52-week-high breakout"}
+    assert labels == {
+        "initial entry",
+        "add on 150-MA pullback",
+        "add on 52-week-high breakout",
+    }
     assert cand["trade_plan"]["target"] is None  # no fixed upside cap
 
 
@@ -148,3 +181,42 @@ def test_compounder_strategy_skips_momentum_risk_vetoes_by_design(cfg):
     strat = CompounderStrategy(cfg)
     cand = strat.evaluate(_features(rsi=95.0, beta=3.0), ctx=None)
     assert cand is not None
+
+
+def test_compounder_full_match_has_empty_missed_gates(cfg):
+    strat = CompounderStrategy(cfg)
+    cand = strat.evaluate(_features(), ctx=None)
+    assert cand["missed_gates"] == []
+    assert cand["full_match"] is True
+    assert cand["score"]["total"] == cand["durability_score"]
+
+
+def test_compounder_returns_flagged_near_miss_instead_of_dropping(cfg):
+    """A failed durability gate (here: volatile ROE) must NOT drop the
+    candidate — it is returned and RANKED, with `missed_gates` naming exactly
+    what it missed (honesty: distinguishable from a full match at a glance)."""
+    feats = _features()
+    feats["annual_financials"] = _good_financials(
+        net_income=dict(zip(YEARS, [760.0, 2000.0, 560.0, 480.0]))
+    )
+    strat = CompounderStrategy(cfg)
+    strat.include_near_misses = True  # screen mode keeps flagged near-misses
+    cand = strat.evaluate(feats, ctx=None)
+    assert cand is not None
+    assert cand["status"] == "candidate"
+    assert cand["full_match"] is False
+    assert any("volatile" in m for m in cand["missed_gates"])
+    assert cand["explanation"]["missed_gates"] == cand["missed_gates"]
+    # ...and the fast scan (default, strict) still drops it
+    assert CompounderStrategy(cfg).evaluate(feats, ctx=None) is None
+
+
+def test_compounder_flags_missing_cash_flow_but_keeps_candidate(cfg):
+    """No OCF data is a flagged near-miss in the screen, not a silent drop."""
+    feats = _features()
+    feats["fundamentals_raw"] = {}  # no operating_cash_flow
+    strat = CompounderStrategy(cfg)
+    strat.include_near_misses = True
+    cand = strat.evaluate(feats, ctx=None)
+    assert cand is not None
+    assert any("cash-flow" in m for m in cand["missed_gates"])

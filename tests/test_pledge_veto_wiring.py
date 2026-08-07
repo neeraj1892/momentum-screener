@@ -5,6 +5,7 @@ pledged promoter stock could still be a top momentum pick or a
 "compounder". Wired into both paths; these tests prove it end-to-end via
 `run_scan` and `screen_compounders`, with `shareholding.py::load_shareholding`
 stubbed so no real file I/O is needed."""
+
 from __future__ import annotations
 
 from screener.config import load_config
@@ -26,7 +27,11 @@ def test_run_scan_vetoes_a_heavily_pledged_momentum_candidate(monkeypatch):
     monkeypatch.setattr(
         "screener.shareholding.load_shareholding",
         lambda path="shareholding.csv": {
-            "RELIANCE": {"promoter_pct": 60.0, "pledged_pct": 40.0, "as_of": "2026-06-30"}
+            "RELIANCE": {
+                "promoter_pct": 60.0,
+                "pledged_pct": 40.0,
+                "as_of": "2026-06-30",
+            }
         },
     )
     stub = ModeStub(make_bull_benchmark())
@@ -36,10 +41,14 @@ def test_run_scan_vetoes_a_heavily_pledged_momentum_candidate(monkeypatch):
     momentum = [c for c in res.candidates if c["strategy"] == "momentum"]
     assert momentum == []
     pledge_rejections = [
-        r for r in res.rejected
+        r
+        for r in res.rejected
         if r["symbol"] == "RELIANCE" and any("pledge" in x for x in r["reasons"])
     ]
-    assert len(pledge_rejections) == 1
+    # >=1: every scored strategy that reaches its risk-veto stage (momentum,
+    # and now value_momentum, which no longer hard-rejects earlier on the
+    # value/trend gates) independently records the pledge veto for RELIANCE.
+    assert len(pledge_rejections) >= 1
 
 
 def test_run_scan_admits_the_same_candidate_without_a_pledge_flag(monkeypatch):

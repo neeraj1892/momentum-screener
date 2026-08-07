@@ -216,6 +216,11 @@ def screen_compounders(
     stack = build_provider_stack(cfg, override_primary=provider)
     engine = FeatureEngine(stack, cfg)
     strat = CompounderStrategy(cfg)
+    # This is the SCREEN: keep flagged near-misses in the ranked shortlist
+    # rather than dropping a name on a single gate it missed (free fundamental
+    # data is too thin to hard-gate on). The fast scan leaves this unset and
+    # keeps the strict gate.
+    strat.include_near_misses = True
 
     candidates = []
     for sym, df in histories.items():
@@ -358,11 +363,15 @@ class CompounderStrategy(Strategy):
         if sub_stage not in ("2A", "2B"):
             return None
 
-        # Durability gates never hard-reject: a candidate is kept and RANKED
-        # even when it misses a gate, with `missed_gates` naming exactly what
-        # it missed, so a near-miss on thin free data is shown flagged rather
-        # than silently dropped. Only < 2 years of annual data (quality is
-        # None) drops a name — below that there is nothing to rank on.
+        # Durability gates: when run as the SCREEN (screen_compounders sets
+        # `include_near_misses`), a candidate is kept and RANKED even when it
+        # misses a gate, with `missed_gates` naming exactly what it missed —
+        # so a near-miss on thin free data is shown flagged rather than
+        # silently dropped. In the ordinary fast scan the strict gate stands
+        # (a main-scan compounder pick must clear every gate), so this change
+        # does not alter fast-scan output. Only < 2 years of annual data
+        # (quality is None) drops a name outright — nothing to rank on.
+        include_near_misses = getattr(self, "include_near_misses", False)
         financials = features.get("annual_financials")
         quality = quality_durability_score(financials, self.cfg)
         if quality is None:
@@ -383,6 +392,9 @@ class CompounderStrategy(Strategy):
         sector_rs = features.get("sector_strength")
         if sector_rs is not None and sector_rs <= 0:
             missed_gates.append(f"sector RS {sector_rs:+.1f}% (not outperforming)")
+
+        if missed_gates and not include_near_misses:
+            return None
 
         narrative = features.get("narrative")
         conf_levels = narrative.confirmation_levels if narrative else {}
@@ -433,6 +445,13 @@ class CompounderStrategy(Strategy):
             "this screen yet (see plan 11 step 28)",
         ]
 
+        # durability_score is the single ranking scalar for this screen (no
+        # numeric price target by design). Exposed as score.total too so the
+        # candidate sorts wherever generic strategy candidates are ranked by
+        # score (e.g. platform.run); screen_compounders re-derives the same
+        # value into durability_score for its own ranked panel.
+        dscore = durability_score(quality)
+
         return {
             "symbol": features["symbol"],
             "industry": features.get("industry", ""),
@@ -442,6 +461,8 @@ class CompounderStrategy(Strategy):
             "horizon": self.horizon,
             "trade_plan": trade_plan,
             "quality": quality,
+            "score": {"total": dscore},
+            "durability_score": dscore,
             "full_match": not missed_gates,
             "missed_gates": missed_gates,
             "explanation": {
