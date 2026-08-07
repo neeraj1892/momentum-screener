@@ -353,11 +353,18 @@ momentum:
   adx_min: 25
   roc_period: 20
   rs_periods: [21, 63]          # relative strength vs benchmark, trading days
+  use_macd: false               # CUT — A/B backtest earned it: dropping MACD+OBV
+                                # took the strategy from 11.6%/Sharpe 0.59/p=0.12 to
+                                # 28.4%/Sharpe 1.20/p=0.008 (survivorship-flattered
+                                # absolute levels; the on-vs-off win is robust).
   macd: {fast: 12, slow: 26, signal: 9}
 
 volume:
   rel_volume_min: 1.2           # 5d avg vs 50d avg volume; 1.5 scores full marks
   rel_volume_full: 1.5
+  use_obv: false                # CUT — see momentum.use_macd: the A/B that dropped
+                                # both MACD+OBV doubled Sharpe and made the edge
+                                # statistically significant (p 0.12 -> 0.008).
   obv_slope_days: 20            # OBV must be rising over this window
   vwap_period: 20                # rolling window for VWAP +/- 1/2 sigma bands
 

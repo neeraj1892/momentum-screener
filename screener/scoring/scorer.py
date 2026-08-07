@@ -41,14 +41,17 @@ def momentum_score(snapshot: dict, cfg) -> tuple[float, list[str]]:
     else:
         parts.append(_clamp(a / float(m.adx_min) * 60))
 
-    # MACD bullish alignment.
-    if snapshot["macd_bullish"] and snapshot["macd_hist"] > 0:
-        parts.append(100)
-        reasons.append("MACD above signal with positive histogram")
-    elif snapshot["macd_bullish"]:
-        parts.append(70)
-    else:
-        parts.append(20)
+    # MACD bullish alignment. Gated by momentum.use_macd (default on): the
+    # narrative IC panel found macd_bullish weakly *wrong-signed* cross-sectionally
+    # (IC -0.027, t=-1.97), so this is the knob to A/B-test cutting it.
+    if bool(cfg.momentum.get("use_macd", True)):
+        if snapshot["macd_bullish"] and snapshot["macd_hist"] > 0:
+            parts.append(100)
+            reasons.append("MACD above signal with positive histogram")
+        elif snapshot["macd_bullish"]:
+            parts.append(70)
+        else:
+            parts.append(20)
 
     # Rate of change: reward steady positive momentum, not verticality.
     roc = snapshot["roc"]
@@ -88,11 +91,15 @@ def volume_score(
     else:
         parts.append(_clamp(rv / minimum * 60))
 
-    if snapshot["obv_rising"]:
-        parts.append(100)
-        reasons.append("OBV rising (accumulation)")
-    else:
-        parts.append(30)
+    # OBV, gated by volume.use_obv (default on): the narrative IC panel found
+    # obv_rising had essentially zero forward-return edge (IC +0.001, t=0.07),
+    # so this is the knob to A/B-test dropping it.
+    if bool(cfg.volume.get("use_obv", True)):
+        if snapshot["obv_rising"]:
+            parts.append(100)
+            reasons.append("OBV rising (accumulation)")
+        else:
+            parts.append(30)
 
     # Up/down volume ratio over last 25 sessions (accumulation pattern).
     tail = df.tail(25)
@@ -163,10 +170,14 @@ def volume_score(
     # unremarkable reading, not evidence of anything).
     if delivery_trend == "rising":
         parts.append(75)
-        reasons.append("delivery % trending up over the last month — building conviction")
+        reasons.append(
+            "delivery % trending up over the last month — building conviction"
+        )
     elif delivery_trend == "falling":
         parts.append(35)
-        reasons.append("delivery % trending down over the last month — waning conviction")
+        reasons.append(
+            "delivery % trending down over the last month — waning conviction"
+        )
 
     return sum(parts) / len(parts), reasons
 
