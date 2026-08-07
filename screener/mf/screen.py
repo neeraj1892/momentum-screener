@@ -525,7 +525,13 @@ def apply_filters(
 
     field, desc = SCREEN_SORT.get(screen, ("short_score", True))
     sort_by = params.get("sort") or field
-    out.sort(key=lambda r: (r.get(sort_by) is None, r.get(sort_by) or 0), reverse=desc)
+    # push missing values to the bottom in BOTH directions (a naive is-None flag
+    # flips under reverse=True and would float young/None funds to the top).
+    missing = float("-inf") if desc else float("inf")
+    out.sort(
+        key=lambda r: (r.get(sort_by) if r.get(sort_by) is not None else missing),
+        reverse=desc,
+    )
     total = len(out)
     limit = params.get("limit")
     if limit:
