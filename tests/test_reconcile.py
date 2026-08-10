@@ -142,7 +142,7 @@ def test_universe_writes_when_stale(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         universe,
-        "load_broad_listed_universe",
+        "load_constituents",
         lambda refresh: pd.DataFrame(
             {"symbol": ["ZZZ", "AAA"], "name": ["Zed", "Ay"], "industry": [None, None]}
         ),
