@@ -101,7 +101,7 @@ SETTINGS_SCHEMA: list[dict] = [
         "label": "Picks per scan",
         "type": "integer",
         "min": 1,
-        "max": 10,
+        "max": 50,
         "section": "Screening",
         "help": "How many top candidates each scan returns.",
     },

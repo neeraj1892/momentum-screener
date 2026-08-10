@@ -145,18 +145,48 @@ class YFinanceProvider(MarketDataProvider):
         if cached is not None and len(cached) and cached.index[0] <= want_start:
             return cached.loc[want_start:]
 
+        # Incremental: extend the newest prior-day frame with only the sessions
+        # since its last bar instead of re-downloading deep history every day.
+        prior = _latest_prior_cache(self.cache_dir / "ohlcv", ticker, as_of)
+        if prior is not None and len(prior) and prior.index[0] <= want_start:
+            extended = self._extend(ticker, prior, as_of)
+            if extended is not None and len(extended):
+                if extended.index[-1].normalize() >= pd.Timestamp(as_of):
+                    _write_cache(extended, stem)
+                if self.pause_s:
+                    time.sleep(self.pause_s)
+                return extended.loc[want_start:]
+
         import yfinance as yf
 
         deep = max(int(lookback_days), int(self.deep_lookback_days))
         # anchored to the resolved session, not to "now"
         start = datetime.strptime(as_of, "%Y-%m-%d") - timedelta(days=deep)
-        raw = yf.download(
-            ticker,
-            start=start.strftime("%Y-%m-%d"),
-            progress=False,
-            auto_adjust=True,
-            multi_level_index=False,
-        )
+        # The benchmark index is a single critical fetch with no fallback, and
+        # Yahoo finalises indices late (transient empties). Retry it. Equity
+        # names get no retry: in a point-in-time universe an empty frame is the
+        # expected delisted/renamed case that falls back to bhavcopy, so
+        # retrying only triples the wait and floods the log.
+        retries = 3 if ticker == self.benchmark else 1
+        raw = None
+        for attempt in range(retries):
+            raw = yf.download(
+                ticker,
+                start=start.strftime("%Y-%m-%d"),
+                progress=False,
+                auto_adjust=True,
+                multi_level_index=False,
+            )
+            if raw is not None and not raw.empty:
+                break
+            if attempt < retries - 1:
+                log.warning(
+                    "Empty price data for %s, retrying (%d/%d)",
+                    ticker,
+                    attempt + 1,
+                    retries - 1,
+                )
+                time.sleep(2**attempt)  # 1s, 2s
         if raw is None or raw.empty:
             raise LookupError(f"No price data for {ticker}")
         df = normalize_ohlcv(raw)
@@ -168,10 +198,58 @@ class YFinanceProvider(MarketDataProvider):
             raise LookupError(
                 f"No completed sessions at or before {as_of} for {ticker}"
             )
-        _write_cache(df, stem)
+        # Only persist a frame that actually reaches the resolved session.
+        # Yahoo posts index EOD before equity EOD, so an equity fetch can end a
+        # session short of `as_of`; caching that under the as_of key would serve
+        # it stale for the whole TTL. Skip the write so the next scan refetches
+        # once Yahoo catches up (it self-heals same-day).
+        if df.index[-1].normalize() >= pd.Timestamp(as_of):
+            _write_cache(df, stem)
         if self.pause_s:
             time.sleep(self.pause_s)
         return df.loc[want_start:]
+
+    def _extend(
+        self, ticker: str, prior: pd.DataFrame, as_of: str
+    ) -> pd.DataFrame | None:
+        """Extend a cached frame with only the sessions after its last bar.
+
+        Returns the combined deep frame, or None when a corporate action has
+        rescaled history (an overlap mismatch) so the caller must refetch in
+        full. auto_adjust=True restates every historical bar on a split or
+        dividend, so a blind append would splice two price scales — we fetch a
+        short overlap and bail to a full refetch if the shared bars diverge.
+        """
+        last = prior.index[-1].normalize()
+        if last >= pd.Timestamp(as_of):
+            return prior  # already current — nothing to fetch
+
+        import yfinance as yf
+
+        start = last - timedelta(days=7)  # overlap a few sessions for the check
+        fresh = yf.download(
+            ticker,
+            start=start.strftime("%Y-%m-%d"),
+            progress=False,
+            auto_adjust=True,
+            multi_level_index=False,
+        )
+        if fresh is None or fresh.empty:
+            return prior  # no new sessions posted (weekend/holiday/late EOD)
+        fresh = normalize_ohlcv(fresh).loc[: pd.Timestamp(as_of)]
+        if fresh.empty:
+            return prior
+        shared = prior.index.intersection(fresh.index)
+        if len(shared):
+            a, b = prior.loc[shared, "close"], fresh.loc[shared, "close"]
+            if not ((a - b).abs() <= a.abs() * 1e-3 + 1e-6).all():
+                log.info(
+                    "Price rescale for %s (corporate action) — full refetch",
+                    ticker,
+                )
+                return None
+        combined = pd.concat([prior[prior.index < fresh.index[0]], fresh])
+        return combined[~combined.index.duplicated(keep="last")].sort_index()
 
     def get_index_ohlcv(self, ticker: str, lookback_days: int) -> pd.DataFrame:
         """Daily OHLCV for a raw Yahoo ticker (a sector index like
@@ -452,6 +530,35 @@ def _last_completed_session(
 
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def _latest_prior_cache(dirpath: Path, ticker: str, as_of: str) -> pd.DataFrame | None:
+    """Newest date-keyed cache for `ticker` strictly before `as_of`.
+
+    TTL is ignored on purpose: historical bars are immutable, so a file from
+    days ago is a valid base to extend — only the tail past its last bar needs
+    fetching. Returns None if no usable prior frame exists.
+    """
+    safe = _safe(ticker)
+    pat = re.compile(rf"{re.escape(safe)}_(\d{{4}}-\d{{2}}-\d{{2}})$")
+    best_date, best_path = None, None
+    for p in dirpath.glob(f"{safe}_*"):
+        if p.suffix not in (".parquet", ".pkl"):
+            continue
+        m = pat.match(p.stem)
+        if not m or m.group(1) >= as_of:
+            continue
+        if best_date is None or m.group(1) > best_date:
+            best_date, best_path = m.group(1), p
+    if best_path is None:
+        return None
+    try:
+        if best_path.suffix == ".parquet":
+            return pd.read_parquet(best_path)
+        return pd.read_pickle(best_path)
+    except Exception as exc:  # corrupt/truncated — treat as no prior
+        log.warning("Could not read prior cache %s (%s)", best_path, exc)
+        return None
 
 
 def _ext(stem: Path, ext: str) -> Path:
