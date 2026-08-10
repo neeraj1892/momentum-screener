@@ -100,6 +100,34 @@ def _align_to_as_of(df: pd.DataFrame, as_of) -> tuple[pd.DataFrame, str | None]:
     return df, None
 
 
+def _resolve_as_of(benchmark, histories, min_coverage: float = 0.85):
+    """The single session the whole scan is pinned to.
+
+    Normally the benchmark's last bar, but Yahoo posts index EOD before equity
+    EOD, so the benchmark can lead most equities by a session; pinning to it
+    then drops every laggard (a benign data-timing skew culling a third of the
+    universe). Instead pick the LATEST session (<= the benchmark's last bar)
+    that at least `min_coverage` of the loaded universe reaches, so a
+    one-session skew aligns everyone down rather than culling the laggards. The
+    step-back is capped at ONE trading session (the benchmark's prior bar): a
+    larger gap is genuine staleness, not the EOD-timing skew, and those names
+    still fall out via `_align_to_as_of`. Falls back to the benchmark's last bar
+    when nothing clears the floor (or there are no histories)."""
+    bench_last = benchmark.index[-1]
+    if not histories:
+        return bench_last
+    # never step back more than one trading session
+    floor = benchmark.index[-2] if len(benchmark) >= 2 else bench_last
+    n = len(histories)
+    for d in sorted({df.index[-1] for df in histories.values()}, reverse=True):
+        if d > bench_last or d < floor:
+            continue
+        covered = sum(1 for df in histories.values() if df.index[-1] >= d)
+        if covered >= min_coverage * n:
+            return d
+    return bench_last
+
+
 def _load_prior_scans(registry_path) -> list[dict]:
     """Previously saved scans, newest first — read ONCE per scan and shared by
     the incumbency tie-break and the cohort-change warning. The registry is a
@@ -190,17 +218,17 @@ def run_scan(
     # Pin the whole scan to ONE trading date. The price cache is per-symbol
     # with its own TTL, so without this a single scan could mix bars cached
     # last night with bars fetched minutes ago, over different-length windows
-    # -- two scans of the "same" day then legitimately disagreed. Symbols that
-    # don't reach `as_of` are excluded with a named reason rather than being
-    # scored on a stale window against fresh peers, and anything reaching
-    # PAST it (an in-progress session) is truncated back to it.
-    as_of = benchmark.index[-1]
-    result.as_of = str(as_of.date())
+    # -- two scans of the "same" day then legitimately disagreed. That date is
+    # resolved AFTER loading (see `_resolve_as_of`) to the session the universe
+    # broadly shares, capped at the benchmark's last bar: Yahoo posts index EOD
+    # before equity EOD, so pinning blindly to the benchmark culled every
+    # equity lagging it by a session. Symbols still trailing the resolved date
+    # are excluded with a named reason; anything past it is truncated back.
     # one read, shared by the cohort-change warning and the incumbency tie-break
     prior_scans = _load_prior_scans(registry_path)
 
-    # Pass 1: load histories.
-    histories: dict[str, pd.DataFrame] = {}
+    # Pass 1a: load raw histories (as_of alignment deferred to Pass 1b).
+    raw_histories: dict[str, pd.DataFrame] = {}
     meta: dict[str, tuple[str, str]] = {}
     from .core.dataquality import check_ohlcv, repair_unadjusted_split
 
@@ -218,7 +246,10 @@ def run_scan(
                 if repaired:
                     dq = check_ohlcv(df)
                 elif reason:
-                    dq = [p if "close-to-close move" not in p else f"{p} ({reason})" for p in dq]
+                    dq = [
+                        p if "close-to-close move" not in p else f"{p} ({reason})"
+                        for p in dq
+                    ]
             if dq:
                 result.errors.append(
                     {
@@ -228,13 +259,7 @@ def run_scan(
                     }
                 )
                 continue
-            df, stale = _align_to_as_of(df, as_of)
-            if stale is not None:
-                result.errors.append(
-                    {"symbol": row.symbol, "error": stale, "stage": "stale_history"}
-                )
-                continue
-            histories[row.symbol] = df
+            raw_histories[row.symbol] = df
             meta[row.symbol] = (row.name, row.industry)
         except LookupError as exc:
             result.errors.append({"symbol": row.symbol, "error": str(exc)})
@@ -244,6 +269,26 @@ def run_scan(
         finally:
             if progress_callback is not None:
                 progress_callback(i, total)
+
+    # Resolve the scan date to the session the universe broadly shares, then
+    # align every raw history to it (Pass 1b). A one-session index/equity data
+    # skew now aligns everyone down instead of dropping the laggards.
+    as_of = _resolve_as_of(
+        benchmark, raw_histories, float(cfg.data.get("as_of_min_coverage", 0.85))
+    )
+    result.as_of = str(as_of.date())
+    benchmark = benchmark.loc[:as_of]
+
+    histories: dict[str, pd.DataFrame] = {}
+    for sym, df in raw_histories.items():
+        df, stale = _align_to_as_of(df, as_of)
+        if stale is not None:
+            result.errors.append(
+                {"symbol": sym, "error": stale, "stage": "stale_history"}
+            )
+            meta.pop(sym, None)
+            continue
+        histories[sym] = df
 
     # Pass 2: Advanced market regime detection.
     breadth = (
@@ -267,7 +312,8 @@ def run_scan(
         effective_regime = dict(detected_regime)
         effective_regime["label"] = regime_override.lower()
         effective_regime["mode"] = (
-            "value" if (legacy_label == "bear" and bool(cfg.regime.enabled))
+            "value"
+            if (legacy_label == "bear" and bool(cfg.regime.enabled))
             else "momentum"
         )
         effective_regime["notes"] = list(effective_regime.get("notes", [])) + [
@@ -292,7 +338,9 @@ def run_scan(
         )
         result.new_entries_allowed = bool(result.trade_today["new_entries_allowed"])
     except Exception:
-        log.warning("trade-today panel failed; defaulting to entries allowed", exc_info=True)
+        log.warning(
+            "trade-today panel failed; defaulting to entries allowed", exc_info=True
+        )
         result.trade_today = None
         result.new_entries_allowed = True
 
@@ -454,7 +502,9 @@ def run_scan(
                     violations = validate_narrative(narrative)
                     if violations:
                         log.warning(
-                            "Narrative consistency violations for %s: %s", sym, violations
+                            "Narrative consistency violations for %s: %s",
+                            sym,
+                            violations,
                         )
                     narrative_dict = asdict(narrative)
                     narrative_dict["consistency_warnings"] = violations
@@ -687,8 +737,11 @@ def analyze_symbol(
     from .shareholding import load_shareholding
 
     ctx = FeatureContext(
-        benchmark=benchmark, breadth_pct=None, sector_rs={},
-        shareholding=load_shareholding(), regime=regime_dict,
+        benchmark=benchmark,
+        breadth_pct=None,
+        sector_rs={},
+        shareholding=load_shareholding(),
+        regime=regime_dict,
     )
 
     learning_engine = AdaptiveLearningEngine(cfg)

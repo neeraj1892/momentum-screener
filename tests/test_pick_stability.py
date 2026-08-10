@@ -23,7 +23,7 @@ import pytest
 
 from screener.config import load_config
 from screener.data.yfinance_provider import _last_completed_session
-from screener.pipeline import _align_to_as_of, run_scan
+from screener.pipeline import _align_to_as_of, _resolve_as_of, run_scan
 from screener.reporting.churn import diff_scans
 from screener.scoring.scorer import composite_score
 from screener.scoring.services import RankingService
@@ -81,6 +81,44 @@ def test_bars_past_the_as_of_are_truncated_not_scored():
 def test_align_reports_empty_history():
     _, stale = _align_to_as_of(pd.DataFrame(), pd.Timestamp("2026-07-31"))
     assert stale == "empty history"
+
+
+# -- as-of resolution (index-leads-equities EOD skew) ----------------------
+
+
+def _frame_ending(last: str, n: int = 5) -> pd.DataFrame:
+    idx = pd.bdate_range(end=last, periods=n)
+    return pd.DataFrame({"close": range(n)}, index=idx)
+
+
+def test_resolve_as_of_steps_back_when_index_leads_equities():
+    # Benchmark reached 08-06 but a third of equities only reach 08-05 (Yahoo
+    # posts index EOD first). as_of steps back to the shared 08-05 so the
+    # laggards are kept, not culled.
+    bench = _frame_ending("2026-08-06")
+    hist = {f"F{i}": _frame_ending("2026-08-06") for i in range(486)}
+    hist.update({f"L{i}": _frame_ending("2026-08-05") for i in range(256)})
+    as_of = _resolve_as_of(bench, hist, 0.85)
+    assert str(as_of.date()) == "2026-08-05"
+
+
+def test_resolve_as_of_keeps_benchmark_date_when_broadly_fresh():
+    # Only a tiny minority lag -> coverage at the fresh date stays high, so
+    # as_of holds at the benchmark and the stragglers drop normally.
+    bench = _frame_ending("2026-08-06")
+    hist = {f"F{i}": _frame_ending("2026-08-06") for i in range(740)}
+    hist.update({"S1": _frame_ending("2026-08-05"), "S2": _frame_ending("2026-08-05")})
+    as_of = _resolve_as_of(bench, hist, 0.85)
+    assert str(as_of.date()) == "2026-08-06"
+
+
+def test_resolve_as_of_never_steps_back_more_than_one_session():
+    # A symbol two sessions stale is genuine staleness, not the EOD skew:
+    # as_of must not step back past the benchmark's prior bar.
+    bench = _frame_ending("2026-08-06")
+    hist = {"OLD": _frame_ending("2026-08-04")}  # 2 sessions behind, 100% "coverage"
+    as_of = _resolve_as_of(bench, hist, 0.85)
+    assert str(as_of.date()) == "2026-08-06"
 
 
 def test_rescanning_the_same_as_of_is_reproducible():

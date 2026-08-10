@@ -60,16 +60,22 @@ def _resolve_market_cap(provider, sym: str, fund: dict | None = None) -> float |
     return fund.get("market_cap")
 
 
-def _micro_prefilter(provider, cfg, candidates):
-    """Gate a broad listed universe (~2400) down to true micro-caps BEFORE the
-    OHLCV fetch loop, so we never fetch prices for the whole exchange.
+def _micro_prefilter(provider, cfg, candidates, membership):
+    """Gate a broad listed universe (~2400) BEFORE the OHLCV fetch loop, so we
+    never fetch prices for the whole exchange.
 
-    Two-stage, polite: yfinance `marketCap` (cached 48h) is the cheap first
-    pass — a name priced above 1.5x the ceiling is dropped outright; the rest
-    are CONFIRMED with the cached screener.in market cap. Kept only if the
-    confirmed market cap is <= `micro_cap_max_crore`. Never fatal per symbol.
+    Two cohorts are kept:
+      * genuine micro-caps — yfinance `marketCap` (cached 48h) is the cheap
+        first pass; names it prices <= 1.5x the micro ceiling are CONFIRMED with
+        the cached screener.in cap and kept if confirmed <= `micro_cap_max_crore`;
+      * every Nifty Microcap 250 `membership` symbol in the pool, kept
+        unconditionally, so `classify_cap_tier` can relabel the members priced
+        above the micro ceiling (TMB, KTKBANK, ...) into the curated "small"
+        tier this screen was designed around.
 
-    Returns (universe_df, stats)."""
+    Broad NON-member small-caps are deliberately NOT kept — that keeps the
+    "small" list the Microcap-250 cohort it has always been, not the whole
+    exchange's small band. Never fatal per symbol. Returns (universe_df, stats)."""
     micro_max = float(cfg.microcap.micro_cap_max_crore)
     buffer = micro_max * 1.5  # headroom for yfinance staleness/imprecision
     stats = {
@@ -78,15 +84,22 @@ def _micro_prefilter(provider, cfg, candidates):
         "yf_rejected_large": 0,
         "screener_rejected": 0,
         "kept": 0,
+        "members_kept": 0,
     }
     kept_syms: list[str] = []
     for row in candidates.itertuples(index=False):
         sym = row.symbol
+        if sym in membership:
+            # Curated Microcap-250 cohort — keep regardless of cap so the tier
+            # split downstream can populate both "micro" and "small".
+            kept_syms.append(sym)
+            stats["members_kept"] += 1
+            continue
         fund = _module_safe(provider.get_fundamentals, sym) or {}
         yf = fund.get("market_cap")
         yf_crore = yf / 1e7 if yf else None
         if yf_crore is None:
-            # ponytail: drop names with no yfinance marketCap rather than
+            # ponytail: drop non-members with no yfinance marketCap rather than
             # screener-confirming all ~2400 (impolite/slow). Upgrade path:
             # a bhavcopy-derived full-universe market cap if one appears.
             stats["no_yf_marketcap"] += 1
@@ -407,19 +420,23 @@ def screen_microcaps(provider, cfg, symbols: list[str] | None = None) -> dict:
             drop=True
         )
 
-    # Gate the broad pool to true micro-caps (real market cap <= ceiling)
-    # before fetching any prices. Skipped for explicit `symbols` (caller
+    # Gate the broad pool before fetching any prices: keep genuine micro-caps
+    # (real market cap <= ceiling) PLUS the Nifty Microcap 250 members, so the
+    # curated "small" tier (members priced above the micro ceiling -- TMB,
+    # KTKBANK, ...) is still populated. Skipped for explicit `symbols` (caller
     # chose them) and for the already-curated niftymicrocap250 source.
+    membership = microcap_membership(refresh=refresh)
     prefilter_stats = None
     if source == "broad_listed" and not symbols:
-        universe, prefilter_stats = _micro_prefilter(provider, cfg, candidates)
+        universe, prefilter_stats = _micro_prefilter(
+            provider, cfg, candidates, membership
+        )
     else:
         universe = candidates
 
     benchmark = provider.get_benchmark_ohlcv(int(mc.lookback_days))
     as_of = benchmark.index[-1]
 
-    membership = microcap_membership(refresh=refresh)
     regime = assess_regime(benchmark, cfg)
     index_rs = _microcap_index_rs(
         provider.get_index_ohlcv, benchmark, int(mc.lookback_days)

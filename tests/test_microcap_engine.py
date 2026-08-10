@@ -272,10 +272,12 @@ def _broad_candidates():
     return pd.DataFrame({"symbol": SYMS, "name": SYMS, "industry": [None] * len(SYMS)})
 
 
-def test_broad_universe_gated_to_true_micros(mcfg, monkeypatch):
-    # Broad source, no explicit symbols -> the pre-gate runs. Half the pool is
-    # priced as true micro (Rs 400 Cr), half as small (Rs 5,000 Cr); only the
-    # micros survive into the scanned universe.
+def test_broad_universe_keeps_microcap250_members_for_small_tier(mcfg, monkeypatch):
+    # Broad source, no explicit symbols -> the pre-gate runs. SYMS are real
+    # Microcap 250 members, so they are kept unconditionally (regardless of
+    # cap) and classify_cap_tier splits them: half priced as true micro
+    # (Rs 400 Cr) land in "micro", half priced as small (Rs 5,000 Cr) are
+    # relabeled into the curated "small" tier -- the TMB/KTKBANK behaviour.
     assert mcfg.microcap.universe_source == "broad_listed"  # config default
     monkeypatch.setattr(
         "screener.microcap.engine.load_broad_listed_universe",
@@ -291,16 +293,26 @@ def test_broad_universe_gated_to_true_micros(mcfg, monkeypatch):
     ps = report["micro_prefilter"]
     assert ps is not None
     assert ps["candidates"] == len(SYMS)
-    assert ps["kept"] == 3
-    assert ps["screener_rejected"] == 3
-    assert report["universe_size"] == 3
+    assert ps["members_kept"] == len(SYMS)  # every member kept, no cap gate
+    assert ps["kept"] == 0  # no broad non-members in this pool
+    assert ps["screener_rejected"] == 0
+    assert report["universe_size"] == len(SYMS)
+    # The regression: the "small" tier is populated by the relabeled members,
+    # not empty. Both tiers surface on their own merits.
+    assert report["small"]["shortlisted"] == 3
+    assert report["micro"]["shortlisted"] == 3
 
 
-def test_broad_prefilter_drops_names_without_yfinance_marketcap(mcfg, monkeypatch):
-    # No yfinance marketCap -> dropped in the cheap first pass (not confirmed).
+def test_broad_prefilter_drops_nonmembers_without_yfinance_marketcap(mcfg, monkeypatch):
+    # NON-member with no yfinance marketCap -> dropped in the cheap first pass
+    # (members bypass the cap gate, so empty the membership to exercise the
+    # non-member path with these symbols).
     monkeypatch.setattr(
         "screener.microcap.engine.load_broad_listed_universe",
         lambda refresh: _broad_candidates(),
+    )
+    monkeypatch.setattr(
+        "screener.microcap.engine.microcap_membership", lambda refresh=True: frozenset()
     )
     provider = MicrocapStubProvider()
     monkeypatch.setattr(provider, "get_fundamentals", lambda sym: {"market_cap": None})
@@ -310,6 +322,7 @@ def test_broad_prefilter_drops_names_without_yfinance_marketcap(mcfg, monkeypatc
     report = screen_microcaps(provider, mcfg, symbols=None)
     ps = report["micro_prefilter"]
     assert ps["no_yf_marketcap"] == len(SYMS)
+    assert ps["members_kept"] == 0
     assert ps["kept"] == 0
     assert report["universe_size"] == 0
 
